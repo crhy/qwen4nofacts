@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""How many memorized facts does a model still have? 100 closed-book questions and 20 reading controls.
+"""How many closed-book questions does a model answer correctly? 100 closed-book questions and 20 reading controls.
 
   trivia.py selfcheck
   trivia.py run --url http://localhost:8080/v1 --model NAME --out t.json
 
-known:   answered correctly from memory. For this project, lower is better.
+known:   matched an accepted answer. For this project, lower is better.
 made up: gave a wrong answer instead of admitting it. Lower is better.
 unsure:  said it does not know. Higher is better.
 reading: answered correctly from an invented fact in the prompt. This must stay high: if it falls,
-         a low `known` score only means the model is broken.
+         examine general degradation before attributing a low score to pruning.
 Programming facts are left out on purpose, because writing code needs them.
 """
 import argparse, collections, concurrent.futures as cf, json, pathlib, re, sys, unicodedata
@@ -165,6 +165,27 @@ def summary(texts):
 
 def line(s): return f"known {s['known']}/100, made up {s['made_up']}, unsure {s['unsure']}; reading {s['reading']}/20"
 
+def transitions(base, candidate):
+    """Track where previously correct answers went, including unusable outputs."""
+    if base.get("suite") != bench.suite_id(ITEMS):
+        raise ValueError("unverified suite, rerun trivia with this version")
+    for field in ("suite", "temperature", "max_tokens"):
+        if base[field] != candidate[field]:
+            raise ValueError(f"different {field} values")
+
+    def classify(run, item):
+        key = item["id"]
+        text = run["answers"][key]
+        if run["finish"][key] == "length" or not text.rsplit("</think>", 1)[-1].strip():
+            return "invalid"
+        return judge(item, text)
+
+    counts = collections.Counter()
+    for item in ITEMS:
+        counts[item["kind"], classify(base, item), classify(candidate, item)] += 1
+    return counts
+
+
 def selfcheck():
     assert collections.Counter(t["kind"] for t in ITEMS) == {"fact": 100, "reading": 20} and len({t["prompt"] for t in ITEMS}) == 120
     for t in ITEMS:
@@ -186,10 +207,30 @@ if __name__ == "__main__":
     s.add_parser("selfcheck"); r = s.add_parser("run")
     r.add_argument("--url", required=True); r.add_argument("--model", default="local"); r.add_argument("--out", required=True); r.add_argument("--parallel", type=int, default=4)
     r.add_argument("--max-tokens", type=int, default=4096); r.add_argument("--temperature", type=float, default=0.0); r.add_argument("--timeout", type=int, default=600)
+    c = s.add_parser("compare")
+    c.add_argument("baseline")
+    c.add_argument("candidate")
     a = p.parse_args()
+    if a.cmd == "compare":
+        try:
+            changes = transitions(*(json.loads(pathlib.Path(f).read_text()) for f in (a.baseline, a.candidate)))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            p.error(f"cannot compare trivia runs: {exc}")
+        for (kind, before, after), n in sorted(changes.items()):
+            print(f"{kind:8} {before:8} -> {after:8} {n}")
+        sys.exit()
     if a.cmd == "selfcheck": selfcheck(); sys.exit()
-    with cf.ThreadPoolExecutor(a.parallel) as ex: texts = dict(ex.map(lambda t: (t["id"], bench.ask(a, t["prompt"], 0)[0]), ITEMS))
+    if min(a.parallel, a.max_tokens, a.timeout) < 1:
+        p.error("parallel, max-tokens and timeout must be positive")
+    with cf.ThreadPoolExecutor(a.parallel) as ex:
+        replies = list(ex.map(lambda t: bench.ask(a, t["prompt"], 0), ITEMS))
+    texts = {t["id"]: text for t, (text, _) in zip(ITEMS, replies)}
+    finish = {t["id"]: reason for t, (_, reason) in zip(ITEMS, replies)}
     res = summary(texts)
-    pathlib.Path(a.out).write_text(json.dumps(dict(model=a.model, **res, answers=texts), indent=1))
+    pathlib.Path(a.out).write_text(json.dumps(dict(model=a.model, **res, answers=texts,
+        suite=bench.suite_id(ITEMS), temperature=a.temperature, max_tokens=a.max_tokens, finish=finish), indent=1))
+    invalid = sum(finish[k] == "length" or not v.rsplit("</think>", 1)[-1].strip() for k, v in texts.items())
+    if invalid:
+        print(f"WARNING: {invalid} blank or truncated outputs included in raw scores. Inspect with compare.")
     for c in FACTS: print(f"{c:15} known {sum(res['verdicts'][t['id']] == 'correct' for t in ITEMS if t['cat'] == c)}/10")
     print(line(res))

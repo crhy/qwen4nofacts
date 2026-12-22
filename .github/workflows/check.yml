@@ -14,6 +14,7 @@ jobs:
         with: {node-version: 22}
       - run: python3 bench.py selfcheck
       - run: python3 trivia.py selfcheck
+      - run: python3 -m unittest -v test_evaluation
       - run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install transformers==5.27.1
       - run: python3 test_prune.py

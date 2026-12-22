@@ -1,12 +1,16 @@
 # qwen4nofacts
 
-Shrink Qwen 4 35B (a mixture-of-experts model) by removing its phrase memory and least-used experts, while 100 programming
-tasks check that it can still code. **Status: tools only. No real model has been scored or pruned yet.**
+Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase table and less-used experts can be removed while preserving coding and reasoning. Measure whether closed-book recall declines and whether uncertainty increases. **Status: tools only. No real model has been scored or pruned yet.**
 
 - `bench.py`, `tasks_*.py`: the 100 tasks and their runner
-- `trivia.py`: 100 general-knowledge questions, to measure how many facts are left
+- `trivia.py`: 100 general-knowledge questions, plus 20 reading controls
+- `reasoning.py`: fresh, seeded rule changes and missing-evidence controls
 - `prune.py`: the pruning search and exporter
 - `test_prune.py`: checks `prune.py` on a tiny random Qwen 4 model, on CPU
+
+[Experiment plan and alternate tests](EXPERIMENTS.md) · [Offline evaluation checks](test_evaluation.py)
+
+A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
 ## The tasks
 
@@ -20,7 +24,7 @@ Every task has a precise prompt, hidden tests and a reference solution. Needs Py
 | parsing | 12 | text formats, small languages, escaping |
 | debugging | 12 | repairing supplied broken code |
 | extend_code | 8 | adding features without breaking behaviour |
-| invented_rules | 10 | made-up APIs, languages and games that cannot have been memorized |
+| invented_rules | 10 | made-up APIs, languages and games designed to reduce recall shortcuts |
 | trace | 8 | working out what code prints |
 | sql, bash, javascript, c | 7, 6, 6, 6 | the same skills in other languages |
 
@@ -28,7 +32,7 @@ Every task has a precise prompt, hidden tests and a reference solution. Needs Py
 language knowledge; if they fall first, it hit reasoning.
 
 Tasks are also marked `classic` (38 well-known textbook problems a model may simply recall) or `novel` (62). The run summary shows
-both. For this project, `novel` is the number to trust.
+both. Treat these labels as heuristics. Once published, any fixed task could enter training data.
 
 Not covered: multi-file projects, long inputs, or using tools over several turns.
 
@@ -36,10 +40,13 @@ Not covered: multi-file projects, long inputs, or using tools over several turns
 
 **`run` executes model-written code. On Linux it is cut off from the network where the system allows that (`selfcheck` tells you), but it can still read and write your files, so use a container or VM.**
 
+    python3 -m unittest -v test_evaluation
     python3 bench.py selfcheck
     python3 bench.py run --url http://localhost:8080/v1 --model original --split search --out base.json
     python3 bench.py run --url http://localhost:8080/v1 --model cut-001 --split search --out cut-001.json
     python3 bench.py compare base.json cut-001.json     # lists tasks lost; exit code 1 if any
+
+Use the same split and generation settings on both sides. The comparison shows baseline passes retained and new gains separately, including classic and novel subsets. Exit status 0 means no losses, 1 means losses, and 2 means incompatible or unreadable results. Old result pairs without a suite fingerprint produce a warning. Rerun them to verify task contents and token budgets.
 
 Any OpenAI-compatible server works, llama-server included. Set `BENCH_API_KEY` if it needs a key.
 `--samples 3 --temperature 0.6` counts a task as passed only on a majority, which is steadier than one try.
@@ -48,23 +55,31 @@ Any OpenAI-compatible server works, llama-server included. Set `BENCH_API_KEY` i
 
     python3 trivia.py selfcheck
     python3 trivia.py run --url http://localhost:8080/v1 --model original --out trivia-base.json
+    python3 trivia.py run --url http://localhost:8080/v1 --model cut-001 --out trivia-cut.json
+    python3 trivia.py compare trivia-base.json trivia-cut.json
 
 | Score | Meaning | Goal |
 |---|---|---|
-| known (of 100) | correct from memory | low |
-| made up | wrong answer given as if true | low |
+| known (of 100) | matched a closed-book answer | low |
+| made up | answer failed the matching rules | low |
 | unsure | says it does not know | high |
 | reading (of 20) | uses an invented fact given in the prompt | stay high |
 
-Low `known` with high `reading` means facts are gone and the model still works. If both fall, the model is just broken.
+Compare per-question transitions. A correct answer changing to an explicit abstention is different from changing to a wrong answer. The standalone comparison separates blank and token-limited outputs as `invalid` even when the legacy headline counts include them. It requires fresh reports from this version. Match rules are approximate. Review negations, lists and ambiguous answers manually.
 Pruning can lower `known` but rarely teaches a model to say "I don't know"; if `made up` rises instead, that needs training.
 Programming facts are left out, because coding needs them. `prune.py` reports these scores with every holdout check and never uses
 them to choose a cut.
 
+## Fresh reasoning controls
+
+    python3 reasoning.py --url http://localhost:8080/v1 --model original --seed 701 --out reasoning-base.json
+    python3 reasoning.py --url http://localhost:8080/v1 --model cut-001 --seed 701 --out reasoning-cut.json
+
+The default 30 cases make 90 independent requests per model. Compare reports with the same suite fingerprint, temperature and token budget. Each depth has ten cases. Look for high `both_correct` and `all_three` alongside low `false_abstentions` and `invalid`. Keep this evaluation out of calibration and use a fresh, previously unused seed for the final audit.
+
 ## Pruning
 
-Needs `torch` and `transformers` (tested with 2.16.0 and 5.27.1), and enough GPU memory for the whole model, plus about as much
-system RAM for an untouched copy of the experts. Partly offloaded models are refused.
+The tiny CPU checks passed with PyTorch 2.9.1+cpu and Transformers 5.27.1. Full checkpoint loading also needs `accelerate` for automatic device placement. Budget enough GPU memory for the model and system RAM for an untouched copy of the experts. Partly offloaded models are refused.
 
     python3 test_prune.py
     python3 prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a --calib ~/some-code     # run again to resume
@@ -74,13 +89,15 @@ system RAM for an untouched copy of the experts. Partly offloaded models are ref
 1. The original model answers all 100 tasks, then the `search` tasks it passed again in another order. Only tasks passed both
    times can be lost, so chance failures are not blamed on a cut.
 2. The first cut tried is the PLE table, a hashed lookup table of short token phrases kept apart from the layers that compute.
-3. Then experts are ranked in each layer by how much they are used while writing correct answers, and the least used go first:
-   12.5% per layer to begin with. The ranking is redone after every cut. `--calib` adds a folder of ordinary source code to the
-   ranking, so experts are judged on more than these tasks. Use varied code in the languages you care about.
+3. Then experts are ranked in each layer by the router weights actually assigned while replaying search prompts and successful
+   answers, and the least used go first: 12.5% per layer to begin with. The ranking is redone after every cut. `--calib` adds a
+   folder of ordinary source code, so experts are judged on more than these tasks. Use varied code in the languages you care about.
 4. Each cut must pass a quick loss check and then the 69 `search` tasks. Tasks that broke before
    run first, and a cut is abandoned once it has lost too many. Failed cuts are undone exactly and the size is halved.
    The search stops when removing one more expert per layer fails.
 5. The 31 `holdout` tasks are only reported, never used to choose a cut. If they fall while `search` holds, stop trusting the run.
+
+The run records the model name, search settings and task fingerprints. Resume with the same options. Changed settings or a legacy state require a new run directory. Existing state files can still be exported. Pin the original checkpoint locally because a model name alone cannot detect changed weights. Holdout log entries record lost and gained IDs even if the total stays flat.
 
 Experts are removed whole, and every layer keeps the same number, so the export is an ordinary smaller model.
 `--allow-lost` (default 2) sets how many tasks may be lost in total; one or two can flip by chance.
