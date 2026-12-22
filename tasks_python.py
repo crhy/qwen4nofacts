@@ -5,7 +5,7 @@ def T(cat, name, prompt, ref, tests, given=None):
 
 # ---------------------------------------------------------------- algorithms (15)
 A = "algorithms"
-T(A, "merge_intervals", "Write merge(intervals): given a list of [start, end] lists in any order, return the merged intervals sorted by start. Intervals that touch (one ends where the next starts) are merged. Do not modify the input.",
+T(A, "merge_intervals", "Write merge(intervals): given a list of [start, end] lists in any order, return the merged intervals as [start, end] lists sorted by start. Intervals that touch (one ends where the next starts) are merged. Do not modify the input.",
 '''
 def merge(intervals):
     out = []
@@ -231,7 +231,7 @@ assert splits("aaa", ["a", "aa"]) == ["a a a", "a aa", "aa a"]
 assert splits("abc", ["ab"]) == []
 assert splits("", ["a"]) == [""]
 ''')
-T(A, "weighted_schedule", "Write best(jobs): jobs is a list of (start, end, pay) with start < end. Return the greatest total pay from jobs that do not overlap. A job may start exactly when another ends. Must handle 20000 jobs in under two seconds.",
+T(A, "weighted_schedule", "Write best(jobs): jobs is a list of (start, end, pay) with start < end. Return the greatest total pay from jobs that do not overlap. A job may start exactly when another ends. Must handle 100000 jobs in a few seconds.",
 '''
 from bisect import bisect_right
 def best(jobs):
@@ -247,7 +247,7 @@ assert best([(1, 3, 50), (2, 5, 20), (3, 10, 100)]) == 150
 assert best([(1, 10, 100), (1, 4, 60), (4, 10, 50)]) == 110
 assert best([(1, 10, 120), (1, 4, 60), (4, 10, 50)]) == 120
 assert best([(0, 2, 5), (0, 2, 9), (1, 3, 8)]) == 9
-assert best([(i, i + 2, 1) for i in range(20000)]) == 10000
+assert best([(i, i + 2, 1) for i in range(100000)]) == 50000
 ''')
 T(A, "matrix_spiral", "Write spiral(m): return the elements of a rectangular matrix (list of rows) in clockwise spiral order starting at the top left. An empty matrix gives [].",
 '''
@@ -287,7 +287,7 @@ assert teams(5, [(4, 2), (3, 1)]) == [0, 0, 0, 1, 1]
 assert teams(4, [(0, 3), (3, 1), (1, 2)]) == [0, 0, 1, 1]
 assert teams(0, []) == []
 ''')
-T(A, "kth_smallest_pairsum", "Write kth(a, b, k): a and b are sorted integer lists. Return the k-th smallest (1-based) of all sums a[i] + b[j], counting duplicates. k is always valid. The lists can have 3000 items each and k can be in the millions, so do not build every sum.",
+T(A, "kth_smallest_pairsum", "Write kth(a, b, k): a and b are sorted integer lists. Return the k-th smallest (1-based) of all sums a[i] + b[j], counting duplicates. k is always valid. The lists can have 20000 items each and k can be in the hundreds of millions, so do not build every sum.",
 '''
 from bisect import bisect_right
 def kth(a, b, k):
@@ -302,7 +302,7 @@ a, b = [1, 4, 4, 9], [-3, 0, 2, 2]
 s = sorted(x + y for x in a for y in b)
 for k in range(1, 17): assert kth(a, b, k) == s[k - 1]
 assert kth([5], [6], 1) == 11
-assert kth(list(range(3000)), [3000 * i for i in range(3000)], 4500001) == 4500000
+assert kth(list(range(20000)), [20000 * i for i in range(20000)], 200000001) == 200000000
 ''')
 
 # ---------------------------------------------------------------- data structures (10)
@@ -322,7 +322,7 @@ c = LRU(2); c.put(1, "a"); c.put(2, "b"); assert c.get(1) == "a"
 c.put(3, "c"); assert c.get(2) is None and c.get(1) == "a" and c.get(3) == "c"
 c.put(1, "z"); c.put(4, "d"); assert c.get(3) is None and c.get(1) == "z" and c.get(4) == "d"
 ''')
-T(D, "undo_stack", "Write class Editor with attribute-like method text(), and methods type(s) which appends s, delete(n) which removes the last n characters (or all if fewer), undo() and redo(). Each type or delete is one step. undo/redo with nothing to do is ignored. A new type or delete clears redo history. An operation that does not change the text is not recorded and clears nothing.",
+T(D, "undo_stack", "Write class Editor with methods text(), which returns the current text, type(s) which appends s, delete(n) which removes the last n characters (or all if fewer), undo() and redo(). Each type or delete is one step. undo/redo with nothing to do is ignored. A new type or delete clears redo history. An operation that does not change the text is not recorded and clears nothing.",
 '''
 class Editor:
     def __init__(self): self.h, self.i = [""], 0
@@ -1573,7 +1573,7 @@ for d, n, r in [("1.1.1", 0, "1.1.1"), ("1.1.40", 1, "1.2.1"), ("1.8.5", 1, "2.1
     assert add_days(d, n) == r, (d, n, add_days(d, n))
 assert add_days(add_days("3.4.5", 150000), -150000) == "3.4.5"
 ''')
-T(I, "glyph_numbers", "In an invented numeral system, a=1, b=4, c=16, d=64, e=256. A numeral is a string of glyphs. Reading left to right, each glyph's value is added, but a glyph directly followed by a strictly larger glyph is subtracted instead. A glyph followed by an apostrophe counts triple (the comparison uses the untripled values). Write value(s), and write smallest(n), which returns the shortest numeral for n (1 <= n <= 60), taking the alphabetically first by Python string order among the shortest. The apostrophe counts toward length.",
+T(I, "glyph_numbers", "In an invented numeral system, a=1, b=4, c=16, d=64, e=256. A numeral is a string of glyphs. Reading left to right, each glyph's value is added, but a glyph directly followed by a strictly larger glyph is subtracted instead. A glyph followed by an apostrophe (at most one) counts triple (the comparison uses the untripled values). Write value(s), and write smallest(n), which returns the shortest numeral for n (1 <= n <= 60), taking the alphabetically first by Python string order among the shortest. The apostrophe counts toward length.",
 '''
 V = {"a": 1, "b": 4, "c": 16, "d": 64, "e": 256}
 def value(s):

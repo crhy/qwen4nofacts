@@ -1,0 +1,64 @@
+"""Checks prune.py on a tiny random Qwen 4 model, on CPU. Run: python3 test_prune.py"""
+import argparse, json, pathlib, tempfile
+import torch
+from transformers import AutoModelForCausalLM, Qwen4MoeTextConfig
+import bench, prune
+
+class Tok:                                                   # character tokenizer: enough to drive the real code
+    pad_token_id = eos_token_id = 0
+    def apply_chat_template(s, m, **k): return "U:" + m[0]["content"][:40] + "\nA:"
+    def __call__(s, t, **k): return {"input_ids": [min(ord(c), 127) for c in t]}
+    def decode(s, r, **k): return "".join(chr(int(x) % 128) for x in r)
+    def save_pretrained(s, d): pass
+
+def tiny():
+    torch.manual_seed(0)
+    c = Qwen4MoeTextConfig(vocab_size=128, hidden_size=32, num_hidden_layers=4, num_attention_heads=2, num_key_value_heads=1, head_dim=16, linear_key_head_dim=8,
+        linear_value_head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4, moe_intermediate_size=16, shared_expert_intermediate_size=16, num_experts=8,
+        num_experts_per_tok=2, hc_lowrank=8, ple_layer_ids=[1], ple_embed_dim=32, ngram_vocab_size_base=50, heads_per_ngram=2, split_ngram_parts=2, indexer_head_dim=16,
+        indexer_n_heads=2, eos_token_id=0, pad_token_id=0)
+    m = AutoModelForCausalLM.from_config(c).float()
+    for q in m.parameters():
+        if q.dim() > 1: torch.nn.init.normal_(q, std=0.3)
+    return prune.Engine(m, Tok())
+
+ids = torch.randint(1, 128, (2, 24)); logits = lambda m: m(input_ids=ids, use_cache=False).logits.detach()
+e = tiny(); full = logits(e.model); allk = [list(range(8))] * 4; keep = [[0, 2, 3, 5, 7], [1, 2, 3, 4, 5], [0, 1, 2, 6, 7], [3, 4, 5, 6, 7]]
+
+# removing experts must equal blocking them in the router of the full model
+hs = [b.gate.register_forward_hook(lambda g, a, o, k=k: (lambda w: (o[0], (w[0] / w[0].sum(-1, keepdim=True)), w[1]))(
+      o[0].masked_fill(~torch.isin(torch.arange(8), torch.tensor(k)), -1e9).softmax(-1).topk(2, -1))) for b, k in zip(e.blocks, keep)]
+want = logits(e.model); [h.remove() for h in hs]
+e.apply(keep, True); cut = logits(e.model)
+assert torch.allclose(cut, want, atol=1e-4) and not torch.allclose(cut, full, atol=1e-2)
+e.apply(keep, False); bare = logits(e.model); assert not torch.allclose(bare, cut, atol=1e-2)
+e.apply(allk, True); assert torch.equal(logits(e.model), full)                      # undo is exact
+loss, use = e.loss_and_usage([([5, 6, 7], [8, 9, 10])]); assert all(abs(u.sum().item() - 6) < 1e-3 for u in use)
+assert len(e.generate(["a", "bbb", "cc"], 2, 5, False)) == 3
+
+# an exported model reloads as a normal, smaller model with identical output
+with tempfile.TemporaryDirectory() as d:
+    size = sum(p.numel() for p in e.model.parameters())
+    prune.export(e, dict(keep=keep, ple=False), d)
+    m = AutoModelForCausalLM.from_pretrained(d).float().eval()
+    assert m.config.num_experts == 5 and sum(p.numel() for p in m.parameters()) < size and torch.allclose(logits(m), bare, atol=1e-4)
+
+# the search accepts, halves, stops, logs and resumes correctly, using a scorer that breaks when expert 6 of layer 2 or too many go
+e = tiny(); calls = []
+def fake(engine, split, a):
+    ts = [t["id"] for t in bench.TASKS if t["split"] == split]; calls.append(split)
+    bad = len(engine.now[0]) < 4
+    return {t: not (bad and i < 5) for i, t in enumerate(ts)}, {t: "x = 1" for t in ts}
+with tempfile.TemporaryDirectory() as d:
+    a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False)
+    st = prune.search(e, a, fake)
+    assert len(st["keep"][0]) == 4 and st["ple"] is False and st["done"] and len(e.now[0]) == 4
+    assert [x["accepted"] for x in st["log"] if "accepted" in x][-1] is False
+    assert json.loads((pathlib.Path(d) / "state.json").read_text())["keep"] == st["keep"]
+    n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == ["holdout"]
+    a.run, a.max_loss_rise = d + "/b", -99                                           # an impossible loss limit must reject every cut
+    st = prune.search(tiny(), a, fake); assert len(st["keep"][0]) == 8 and st["ple"] is True
+
+# the real scorer runs end to end on real model output
+r, _ = prune.score(e, "holdout", argparse.Namespace(batch=16, max_new=4, thinking=False)); assert len(r) == 31 and not any(r.values())
+print("all prune checks passed")

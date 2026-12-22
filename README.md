@@ -1,4 +1,13 @@
-# prune-bench
+# qwen4nofacts
+
+Shrink Qwen 4 35B (a mixture-of-experts model) by removing its phrase memory and least-used experts, while 100 programming
+tasks check that it can still code. **Status: tools only. No real model has been scored or pruned yet.**
+
+- `bench.py`, `tasks_*.py`: the 100 tasks and their runner
+- `prune.py`: the pruning search and exporter
+- `test_prune.py`: checks `prune.py` on a tiny random Qwen 4 model, on CPU
+
+## The tasks
 
 100 programming tasks for checking whether a model still works after weights are removed.
 Every task has a precise prompt, hidden tests and a reference solution. Needs Python 3.10+, Node, gcc and GNU tools on Linux.
@@ -17,6 +26,11 @@ Every task has a precise prompt, hidden tests and a reference solution. Needs Py
 `invented_rules` and `trace` lean most on reasoning. If they hold while bash, sql or c fall, the cut probably removed
 language knowledge; if they fall first, it hit reasoning.
 
+Tasks are also marked `classic` (38 well-known textbook problems a model may simply recall) or `novel` (62). The run summary shows
+both. For this project, `novel` is the number to trust.
+
+Not covered: multi-file projects, long inputs, using tools over several turns, or how much trivia the model still knows.
+
 ## Use
 
 **`run` executes model-written code and is not a security sandbox. Use a container or VM with no network access beyond the model server.**
@@ -29,15 +43,35 @@ language knowledge; if they fall first, it hit reasoning.
 Any OpenAI-compatible server works, llama-server included. Set `BENCH_API_KEY` if it needs a key.
 `--samples 3 --temperature 0.6` counts a task as passed only on a majority, which is steadier than one try.
 
-## Pruning loop
+## Pruning
 
-1. Score the original model. Only tasks it passes can be lost.
-2. Remove groups (experts, neurons, attention heads), not single weights: 35 billion separate tests would never finish.
-   Rank groups by estimated importance and try the least important first.
-3. After each cut, run a cheap check first, such as the change in loss on held-out code. Run this suite only on cuts that pass it.
-4. If tasks are lost, undo the cut and try half of it. Otherwise keep it and continue.
-5. `search` (69 tasks) guides the cuts. Run `holdout` (31 tasks) only at milestones. If search holds and holdout falls,
-   the model is being fitted to the tasks, not kept capable.
-6. A single lost task can be noise. Run the original twice to see how much its own results vary before setting a limit.
+Needs `torch` and `transformers` (tested with 2.16.0 and 5.27.1), and enough GPU memory for the whole model, plus about as much
+system RAM for an untouched copy of the experts. Partly offloaded models are refused.
 
-Zeroed weights save no memory by themselves: remove whole structures and re-export the model to make it smaller.
+    python3 test_prune.py
+    python3 prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a     # run again to resume
+    python3 prune.py export --run runs/a --out pruned-model
+
+1. The original model answers all 100 tasks. Only tasks it passes can be lost.
+2. The first cut tried is the PLE table, a hashed lookup table of short token phrases kept apart from the layers that compute.
+3. Then experts are ranked in each layer by how much they are used while writing correct answers, and the least used go first:
+   12.5% per layer to begin with. The ranking is redone after every cut.
+4. Each cut must pass a quick loss check and then the 69 `search` tasks. Failed cuts are undone exactly and the size is halved.
+   The search stops when removing one more expert per layer fails.
+5. The 31 `holdout` tasks are only reported, never used to choose a cut. If they fall while `search` holds, stop trusting the run.
+
+Experts are removed whole, and every layer keeps the same number, so the export is an ordinary smaller model.
+`--allow-lost` (default 2) sets how many tasks may be lost in total; one or two can flip by chance.
+`--thinking` lets the model reason first. It is slower and needs a larger `--max-new`, such as 16384.
+
+| Experts per layer | Parameters, without the PLE table | At about 4.5 bits |
+|---|---|---|
+| 256 (original) | 35.1B | 19.8 GB |
+| 128 | 19.0B | 10.7 GB |
+| 64 | 10.9B | 6.2 GB |
+| 32 | 6.9B | 3.9 GB |
+| 16 | 4.9B | 2.8 GB |
+| 8 (minimum) | 3.9B | 2.2 GB |
+
+Sizes are calculated from the default Qwen 4 MoE text config in Transformers with 8 experts per token, not from a real checkpoint.
+A 4 GB card also has to hold the context, so aim for 3 GB or less.

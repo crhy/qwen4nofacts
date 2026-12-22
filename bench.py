@@ -15,14 +15,23 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import tasks_python, tasks_other
 
+# Well-known textbook or interview problems: a model may recall these instead of working them out.
+CLASSIC = set("""merge_intervals grid_shortest_path topological_order coin_change_ways longest_increasing dijkstra_with_path window_minimum
+island_sizes minimum_swaps rotated_search word_break_all weighted_schedule matrix_spiral bipartite_teams kth_smallest_pairsum lru_cache
+trie_autocomplete median_stream union_find_groups ring_buffer calculator csv_line wrap_text glob_match run_length binary_search_bounds
+linked_list_reverse top_per_group running_balance org_chart streaks top_words async_pool debounce deep_equal split_string parse_int_safe hash_map""".split())
+
 TASKS, _n = [], collections.Counter()
 for t in tasks_python.TASKS + tasks_other.TASKS:
     # every third task in each category is held out: never use it to choose which weights to delete
     t["split"] = "holdout" if _n[t["cat"]] % 3 == 2 else "search"
     _n[t["cat"]] += 1
     t["id"] = f"{t['cat']}/{t['name']}"
+    t["novelty"] = "classic" if t["name"] in CLASSIC else "novel"
     TASKS.append(t)
 
+NOVELTY = {t["id"]: t["novelty"] for t in TASKS}
+assert len(NOVELTY) == 100 and CLASSIC <= {t["name"] for t in TASKS}
 FENCE = {"python": "python", "sql": "sql", "bash": "bash", "javascript": "javascript", "c": "c", "trace": "text"}
 
 def prompt_for(t):
@@ -126,7 +135,7 @@ def cmd_run(a):
             print("PASS" if out[t["id"]]["passed"] else "fail", f"{k}/{len(res)}", t["id"], flush=True)
     pathlib.Path(a.out).write_text(json.dumps(dict(model=a.model, temperature=a.temperature, samples=a.samples, tasks=out), indent=1))
     by = collections.defaultdict(list)
-    for r in out.values(): by[r["cat"]].append(r["passed"]); by["split:" + r["split"]].append(r["passed"])
+    for k, r in out.items(): by[r["cat"]].append(r["passed"]); by["split:" + r["split"]].append(r["passed"]); by["type:" + NOVELTY[k]].append(r["passed"])
     for c, v in sorted(by.items()): print(f"{c:18} {sum(v)}/{len(v)}")
     cut = sum(s["finish"] == "length" for r in out.values() for s in r["samples"])
     print(f"TOTAL {sum(r['passed'] for r in out.values())}/{len(out)}" + (f"   ({cut} answers hit --max-tokens)" if cut else ""))
@@ -159,8 +168,8 @@ def cmd_selfcheck(a):
     print(f"{len(TASKS)} tasks, {bad} problems"); sys.exit(bool(bad))
 
 def cmd_list(a):
-    for t in TASKS: print(f"{t['split']:8} {t['lang']:11} {t['id']}")
-    print(len(TASKS), dict(collections.Counter(t["cat"] for t in TASKS)), dict(collections.Counter(t["split"] for t in TASKS)))
+    for t in TASKS: print(f"{t['split']:8} {t['novelty']:8} {t['lang']:11} {t['id']}")
+    print(len(TASKS), dict(collections.Counter(t["cat"] for t in TASKS)), dict(collections.Counter(t["split"] for t in TASKS)), dict(collections.Counter(t["novelty"] for t in TASKS)))
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); s = p.add_subparsers(dest="cmd", required=True)

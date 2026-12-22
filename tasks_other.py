@@ -430,7 +430,7 @@ int main(void) { uint32_t *w = calloc(3, 4); set_range(w, 5, 5); CHECK(count(w, 
 CHECK(count(w, 96) == 35 && count(w, 31) == 1 && count(w, 0) == 0); CHECK(next_clear(w, 96, 30) == 65 && next_clear(w, 65, 30) == -1 && next_clear(w, 96, 0) == 0 && next_clear(w, 96, 96) == -1);
 set_range(w, 0, 96); CHECK(count(w, 96) == 96 && next_clear(w, 96, 0) == -1); free(w); DONE }
 ''')
-C("matrix_pool", "Write an arena allocator: typedef struct Arena Arena; Arena *arena_new(size_t block); void *arena_alloc(Arena *a, size_t size), returning zeroed memory aligned to 16 bytes that stays valid until the arena is reset or freed, adding blocks as needed (size may exceed block); void arena_reset(Arena *a), which makes all memory reusable; size_t arena_blocks(const Arena *a), the number of blocks currently allocated from the system; and void arena_free(Arena *a). arena_new allocates no block. Repeating the same allocations after a reset must not add blocks.",
+C("arena_allocator", "Write an arena allocator: typedef struct Arena Arena; Arena *arena_new(size_t block); void *arena_alloc(Arena *a, size_t size), returning zeroed memory aligned to 16 bytes that stays valid until the arena is reset or freed, adding blocks as needed (size may exceed block); void arena_reset(Arena *a), which makes all memory reusable; size_t arena_blocks(const Arena *a), the number of blocks currently allocated from the system; and void arena_free(Arena *a). arena_new allocates no block. Repeating the same allocations after a reset must not add blocks.",
 '''
 #include <stdlib.h>
 #include <string.h>
