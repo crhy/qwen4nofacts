@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Remove the phrase-memory table and the least useful experts from a mixture-of-experts model while it keeps passing bench.py.
 
-  prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a      start, or resume, a pruning search
+  prune.py search --run runs/a      start, or resume, a pruning search
   prune.py report --run runs/a                             show every cut tried and what it cost
   prune.py export --run runs/a --out pruned-model              write the current best as a smaller checkpoint
 
@@ -243,7 +243,7 @@ def export(engine, st, out):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); s = p.add_subparsers(dest="cmd", required=True)
-    r = s.add_parser("search"); r.add_argument("--model", required=True); r.add_argument("--run", required=True)
+    r = s.add_parser("search"); r.add_argument("--model", default="Qwen/Qwen4-35B-A3B"); r.add_argument("--run", required=True)
     r.add_argument("--step", type=float, default=0.125, help="first cut, as a share of each layer's experts; halved after each failure")
     r.add_argument("--allow-lost", type=int, default=2, help="tasks the original passed that a cut may lose in total")
     r.add_argument("--max-loss-rise", type=float, default=0.3, help="skip the tasks if one cut raises loss by more than this")

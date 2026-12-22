@@ -12,6 +12,26 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase tab
 
 A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
+## Starting with Qwen4-35B-A3B
+
+This is the default model. Sizes are calculated, not measured:
+
+| | At 16-bit |
+|---|---|
+| Model (35.1B parameters) | 70 GB |
+| Phrase table, stored on top of that (about 20.5B) | 41 GB |
+| **GPU memory to begin with** | **about 111 GB, plus working room** |
+| System RAM, for the untouched copy of the experts | about 65 GB |
+
+GPU memory can be spread over several cards, for example two of 80 GB. The search needs less once the phrase table is gone.
+
+1. `pip install torch transformers accelerate`, then run the checks: `python3 test_prune.py`
+2. Collect a folder of varied source code, not from this repo, for `--calib`.
+3. `python3 prune.py search --run runs/a --calib ~/some-code`
+4. Look at the first lines of output before leaving it to run. They show how many tasks the original passes. If that is low, fix it
+   first (try `--thinking --max-new 16384`), because only tasks the original passes are protected.
+5. Follow it with `python3 prune.py report --run runs/a`. About 16 experts per layer fits 4 GB; it may well stop before that.
+
 ## The tasks
 
 100 programming tasks for checking whether a model still works after weights are removed.
@@ -82,7 +102,7 @@ The default 30 cases make 90 independent requests per model. Compare reports wit
 The tiny CPU checks passed with PyTorch 2.9.1+cpu and Transformers 5.27.1. Full checkpoint loading also needs `accelerate` for automatic device placement. Budget enough GPU memory for the model and system RAM for an untouched copy of the experts. Partly offloaded models are refused.
 
     python3 test_prune.py
-    python3 prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a --calib ~/some-code     # run again to resume
+    python3 prune.py search --run runs/a --calib ~/some-code     # run again to resume
     python3 prune.py report --run runs/a                 # size, tasks lost and facts left after each cut
     python3 prune.py export --run runs/a --out pruned-model
 
