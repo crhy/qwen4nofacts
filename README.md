@@ -34,7 +34,7 @@ Not covered: multi-file projects, long inputs, or using tools over several turns
 
 ## Use
 
-**`run` executes model-written code and is not a security sandbox. Use a container or VM with no network access beyond the model server.**
+**`run` executes model-written code. On Linux it is cut off from the network where the system allows that (`selfcheck` tells you), but it can still read and write your files, so use a container or VM.**
 
     python3 bench.py selfcheck
     python3 bench.py run --url http://localhost:8080/v1 --model original --split search --out base.json
@@ -67,14 +67,18 @@ Needs `torch` and `transformers` (tested with 2.16.0 and 5.27.1), and enough GPU
 system RAM for an untouched copy of the experts. Partly offloaded models are refused.
 
     python3 test_prune.py
-    python3 prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a     # run again to resume
+    python3 prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a --calib ~/some-code     # run again to resume
+    python3 prune.py report --run runs/a                 # size, tasks lost and facts left after each cut
     python3 prune.py export --run runs/a --out pruned-model
 
-1. The original model answers all 100 tasks. Only tasks it passes can be lost.
+1. The original model answers all 100 tasks, then the `search` tasks it passed again in another order. Only tasks passed both
+   times can be lost, so chance failures are not blamed on a cut.
 2. The first cut tried is the PLE table, a hashed lookup table of short token phrases kept apart from the layers that compute.
 3. Then experts are ranked in each layer by how much they are used while writing correct answers, and the least used go first:
-   12.5% per layer to begin with. The ranking is redone after every cut.
-4. Each cut must pass a quick loss check and then the 69 `search` tasks. Failed cuts are undone exactly and the size is halved.
+   12.5% per layer to begin with. The ranking is redone after every cut. `--calib` adds a folder of ordinary source code to the
+   ranking, so experts are judged on more than these tasks. Use varied code in the languages you care about.
+4. Each cut must pass a quick loss check and then the 69 `search` tasks. Tasks that broke before
+   run first, and a cut is abandoned once it has lost too many. Failed cuts are undone exactly and the size is halved.
    The search stops when removing one more expert per layer fails.
 5. The 31 `holdout` tasks are only reported, never used to choose a cut. If they fall while `search` holds, stop trusting the run.
 

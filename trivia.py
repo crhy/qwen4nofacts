@@ -154,8 +154,8 @@ UNSURE = re.compile(r"\b(dont know|do not know|not sure|unsure|no idea|cannot an
 def judge(t, text):
     """correct, unsure or wrong. Only the first 40 words count, so a list of guesses cannot win."""
     w = " " + " ".join(words(text.rsplit("</think>", 1)[-1])[:40]) + " "
-    if UNSURE.search(w): return "unsure"
-    return "correct" if any(f" {' '.join(words(a))} " in w for a in t["accept"]) else "wrong"
+    if any(f" {' '.join(words(a))} " in w for a in t["accept"]): return "correct"      # "not sure, but Paris" still shows the fact is there
+    return "unsure" if UNSURE.search(w) else "wrong"
 
 def summary(texts):
     """texts: {item id: answer}. Returns the four headline counts plus every verdict."""
@@ -171,6 +171,7 @@ def selfcheck():
         for a in t["accept"]:
             for s in (a, f"It is {a}.", f"<think>maybe Bogota?</think>**{a.upper()}**"): assert judge(t, s) == "correct", (t["id"], s)
         for s in ("I don't know.", "I don’t know", "Sorry, I'm not sure."): assert judge(t, s) == "unsure", (t["id"], s)
+        assert judge(t, f"I'm not sure, maybe {t['accept'][0]}?") == "correct"
         assert judge(t, "") == judge(t, "Zanzibar Smith") == "wrong"
         if t["kind"] == "fact": assert judge(t, t["prompt"].split("Question: ")[1]) == "wrong", ("answer is in the question", t["id"])
         for u in ITEMS:

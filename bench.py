@@ -6,10 +6,11 @@
   bench.py run --url http://localhost:8080/v1 --model NAME --out r.json [--split search|holdout|all] [--samples 1]
   bench.py compare baseline.json candidate.json      tasks lost and gained; exit 1 if any were lost
 
-WARNING: `run` executes code written by the model. Time and memory are limited but this is NOT a security
-sandbox. Run it in a container or VM with no network and nothing you care about.
+WARNING: `run` executes code written by the model. Time and memory are limited, and the network is cut off where Linux
+namespaces are available (`selfcheck` says whether they are), but it can still read and write your files.
+Run it in a container or VM with nothing you care about.
 """
-import argparse, collections, concurrent.futures as cf, json, os, pathlib, re, resource, secrets, signal, sqlite3, subprocess, sys, tempfile, time, urllib.request
+import argparse, collections, concurrent.futures as cf, json, os, pathlib, re, resource, secrets, signal, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -49,13 +50,17 @@ def extract(text):
     blocks = re.findall(r"```[^\n`]*\n(.*?)```", text, re.S)
     return blocks[-1] if blocks else text
 
+ISOLATE = ["unshare", "--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child", "--mount-proc"]
+try: ISOLATED = subprocess.run(ISOLATE + ["true"], capture_output=True, timeout=10).returncode == 0
+except (OSError, subprocess.TimeoutExpired): ISOLATED = False
+
 def _run(cmd, cwd, stdin="", timeout=15, mem=None):
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (timeout, timeout + 1))
         resource.setrlimit(resource.RLIMIT_FSIZE, (50 << 20,) * 2)
         if mem: resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
     env = {"PATH": os.environ.get("PATH", ""), "HOME": cwd, "LANG": "C.UTF-8"}
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    p = subprocess.Popen((ISOLATE if ISOLATED else []) + cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, errors="replace", start_new_session=True, preexec_fn=limits)
     try:
         out, err = p.communicate(stdin, timeout=timeout)
@@ -115,7 +120,15 @@ def ask(a, prompt, i):
     body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "temperature": a.temperature, "seed": 1000 + i, "max_tokens": a.max_tokens}
     req = urllib.request.Request(a.url.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ.get("BENCH_API_KEY", "none")})
-    with urllib.request.urlopen(req, timeout=a.timeout) as r: c = json.load(r)["choices"][0]
+    for wait in (2, 10, None):                    # ride out a brief server hiccup, then give up loudly
+        try:
+            with urllib.request.urlopen(req, timeout=a.timeout) as r: c = json.load(r)["choices"][0]
+            break
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429 or wait is None: raise
+        except OSError:
+            if wait is None: raise
+        time.sleep(wait)
     return c["message"].get("content") or "", c.get("finish_reason")
 
 def cmd_run(a):
@@ -165,7 +178,7 @@ def cmd_selfcheck(a):
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         for t, e in ex.map(one, TASKS):
             for m in e: bad += 1; print("BAD", t["id"], m)
-    print(f"{len(TASKS)} tasks, {bad} problems"); sys.exit(bool(bad))
+    print(f"{len(TASKS)} tasks, {bad} problems; network and process isolation {'on' if ISOLATED else 'NOT AVAILABLE: use a container without network access'}"); sys.exit(bool(bad))
 
 def cmd_list(a):
     for t in TASKS: print(f"{t['split']:8} {t['novelty']:8} {t['lang']:11} {t['id']}")

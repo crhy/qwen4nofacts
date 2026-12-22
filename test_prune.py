@@ -45,21 +45,32 @@ with tempfile.TemporaryDirectory() as d:
 
 # the search accepts, halves, stops, logs and resumes correctly, using a scorer that breaks when expert 6 of layer 2 or too many go
 e = tiny(); calls = []
-def fake(engine, split, a):
-    ts = [t["id"] for t in bench.TASKS if t["split"] == split]; calls.append(split)
+def fake(engine, split, a, only=None, max_fail=None):
+    if only and len(only) == 69 and "steady" not in engine.__dict__: engine.steady = 1; return {t: t != "sql/streaks" for t in only}, {}
+    ts = only or [t["id"] for t in bench.TASKS if t["split"] == split]; calls.append(split)
     bad = len(engine.now[0]) < 4
     return {t: not (bad and i < 5) for i, t in enumerate(ts)}, {t: "x = 1" for t in ts}
 fakequiz = lambda engine, a: trivia.summary({t["id"]: "I don't know" if len(engine.now[0]) < 8 else t["accept"][0] for t in trivia.ITEMS})
 with tempfile.TemporaryDirectory() as d:
-    a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False)
+    a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False, calib="bench.py")
     st = prune.search(e, a, fake, fakequiz)
     assert len(st["keep"][0]) == 4 and st["ple"] is False and st["done"] and len(e.now[0]) == 4
     assert [x["accepted"] for x in st["log"] if "accepted" in x][-1] is False
+    assert st["unsteady"] == ["sql/streaks"] and len(st["base"]) == 68 and "sql/streaks" not in st["answers"]
     assert st["trivia"]["known"] == 100 and st["log"][-1]["trivia"]["known"] == 0 and st["log"][-1]["trivia"]["unsure"] == 100
     assert json.loads((pathlib.Path(d) / "state.json").read_text())["keep"] == st["keep"]
-    n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake, fakequiz); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == ["holdout"]
+    n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake, fakequiz); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == []; prune.report(st)
+    try: a.max_new = 9; prune.search(e2, a, fake, fakequiz); raise SystemExit("changed settings were accepted")
+    except AssertionError as err: assert "max_new" in str(err); a.max_new = 8
     a.run, a.max_loss_rise = d + "/b", -99                                           # an impossible loss limit must reject every cut
     st = prune.search(tiny(), a, fake, fakequiz); assert len(st["keep"][0]) == 8 and st["ple"] is True
+
+# the memory-saving loss equals the plain calculation
+r = [([5, 6, 7], list(range(1, 100)) * 4)]; lg = e.model(input_ids=torch.tensor([r[0][0] + r[0][1]]), use_cache=False).logits[0, 2:-1].detach()
+assert abs(e._loss(r) - torch.nn.functional.cross_entropy(lg, torch.tensor(r[0][1])).item()) < 1e-4
+# a hopeless cut stops after the first batch, starting with the tasks it was told to run first
+ids_ = [t["id"] for t in bench.TASKS if t["split"] == "search"][::-1]
+r, _ = prune.score(e, "search", argparse.Namespace(batch=4, max_new=4, thinking=False), ids_, 2); assert list(r) == ids_[:4]
 
 # the real scorer runs end to end on real model output
 r, _ = prune.score(e, "holdout", argparse.Namespace(batch=16, max_new=4, thinking=False)); assert len(r) == 31 and not any(r.values())

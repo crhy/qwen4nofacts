@@ -2,12 +2,13 @@
 """Remove the phrase-memory table and the least-used experts from a mixture-of-experts model while it keeps passing bench.py.
 
   prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a      start, or resume, a pruning search
+  prune.py report --run runs/a                             show every cut tried and what it cost
   prune.py export --run runs/a --out pruned-model              write the current best as a smaller checkpoint
 
 Every layer always keeps the same number of experts, so the result is an ordinary, smaller model.
-Runs model-written code: use a container or VM without network access. Needs torch and transformers.
+Runs model-written code: use a container or VM. Needs torch and transformers.
 """
-import argparse, concurrent.futures as cf, json, os, pathlib, time
+import argparse, collections, concurrent.futures as cf, json, os, pathlib, time
 import torch
 import bench, trivia
 
@@ -37,14 +38,18 @@ class Engine:
         self.text_config.ple_layer_ids = self.ple_ids if ple else None
         self.text_config.num_experts = len(keep[0])
 
+    def size(self): return sum(p.numel() for p in self.model.parameters())
+
     def _loss(self, rows):
         """Mean loss per answer token. rows are (prompt token ids, answer token ids)."""
         tot = n = 0
         dev = self.model.get_input_embeddings().weight.device
         with torch.inference_mode():
             for p, a in rows:
-                logits = self.model(input_ids=torch.tensor([p + a], device=dev), use_cache=False).logits[0, len(p) - 1:-1]
-                tot += torch.nn.functional.cross_entropy(logits.float(), torch.tensor(a, device=logits.device), reduction="sum").item(); n += len(a)
+                # only the answer positions, and a few at a time as floats: the vocabulary is huge
+                logits = self.model(input_ids=torch.tensor([p + a], device=dev), use_cache=False, logits_to_keep=len(a) + 1).logits[0, :-1]
+                y = torch.tensor(a, device=logits.device)
+                tot += sum(torch.nn.functional.cross_entropy(l.float(), t, reduction="sum").item() for l, t in zip(logits.split(256), y.split(256))); n += len(a)
         return tot / n
 
     def loss_and_usage(self, rows):
@@ -79,46 +84,72 @@ class Engine:
             for i, r in zip(part, y): out[i] = self.tok.decode(r[m:], skip_special_tokens=True)
         return out
 
-def score(engine, split, a):
-    tasks = [t for t in bench.TASKS if t["split"] == split]
-    texts = engine.generate([bench.prompt_for(t) for t in tasks], a.batch, a.max_new, a.thinking)
-    with cf.ThreadPoolExecutor(min(4, os.cpu_count())) as ex: oks = list(ex.map(lambda z: bench.check(z[0], bench.extract(z[1]))[0], zip(tasks, texts)))
-    return {t["id"]: ok for t, ok in zip(tasks, oks)}, {t["id"]: x for t, x in zip(tasks, texts)}
+def score(engine, split, a, only=None, max_fail=None):
+    """Return ({task id: passed}, {task id: answer}). `only` lists ids to run, in order; stop once more than max_fail have failed."""
+    by = {t["id"]: t for t in bench.TASKS if t["split"] == split}
+    tasks = [by[i] for i in (by if only is None else only)]
+    size = a.batch if max_fail is not None else max(1, len(tasks))
+    oks, texts = {}, {}
+    with cf.ThreadPoolExecutor(min(4, os.cpu_count())) as ex:
+        for s in range(0, len(tasks), size):
+            part = tasks[s:s + size]
+            out = engine.generate([bench.prompt_for(t) for t in part], a.batch, a.max_new, a.thinking)
+            for t, x, ok in zip(part, out, ex.map(lambda z: bench.check(z[0], bench.extract(z[1]))[0], zip(part, out))): oks[t["id"]], texts[t["id"]] = ok, x
+            if max_fail is not None and sum(not v for v in oks.values()) > max_fail: break
+    return oks, texts
 
 def quiz(engine, a):
     texts = engine.generate([t["prompt"] for t in trivia.ITEMS], a.batch, a.max_new if a.thinking else 64, a.thinking)
     return trivia.summary({t["id"]: x for t, x in zip(trivia.ITEMS, texts)})
 
+def calibration(engine, path, limit=1024):
+    """Turn a folder (or file) of source code into loss rows, at most 64 pieces spread over the files."""
+    root = pathlib.Path(path); rows = []
+    for f in [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts):
+        try: ids = engine.tok(f.read_text()[:limit * 8], add_special_tokens=False)["input_ids"][:limit]
+        except (UnicodeDecodeError, OSError): continue
+        if len(ids) >= 32: rows.append((ids[:1], ids[1:]))
+    assert rows, f"no usable text files in {path}"
+    return rows[::max(1, -(-len(rows) // 64))]
+
 def search(engine, a, score=score, quiz=quiz):
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True); path = run / "state.json"
     def save(st):
         tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(st)); tmp.replace(path)
+    settings = dict(model=a.model, thinking=a.thinking, max_new=a.max_new, calib=a.calib)
     if path.exists():
-        st = json.loads(path.read_text()); assert st["model"] == a.model, "this run folder belongs to another model"
+        st = json.loads(path.read_text())
+        for k, v in settings.items(): assert st[k] == v, f"this run was started with {k}={st[k]!r}; use the same value or a new --run folder"
     else:
         print("scoring the original model", flush=True)
         ok, texts = score(engine, "search", a); hold, _ = score(engine, "holdout", a); facts = quiz(engine, a)
-        st = dict(model=a.model, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold, trivia=facts,
+        # answers can shift with how tasks are batched together, so only tasks that pass again in another order count
+        again, _ = score(engine, "search", a, [k for k, v in ok.items() if v][::-1])
+        unsteady = [k for k, v in again.items() if not v]; ok = {k: again.get(k, False) for k in ok}
+        st = dict(**settings, unsteady=unsteady, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold, trivia=facts,
                   base=[k for k, v in ok.items() if v], answers={k: texts[k] for k, v in ok.items() if v})
         assert st["base"], "the original model passed no tasks: check the model, chat template and --max-new"
         save(st)
-        print(f"original: search {len(st['base'])}/{len(ok)}, holdout {sum(hold.values())}/{len(hold)}; {trivia.line(facts)}", flush=True)
+        print(f"original: search {len(st['base'])}/{len(ok)} ({len(unsteady)} more passed only once), holdout {sum(hold.values())}/{len(hold)}; {trivia.line(facts)}", flush=True)
     by = {t["id"]: t for t in bench.TASKS}
     rows = [(engine.chat_ids(bench.prompt_for(by[k]), a.thinking), engine.tok(x, add_special_tokens=False)["input_ids"][:a.max_new]) for k, x in st["answers"].items()]
-    rows = [r for r in rows if r[1]]
+    rows = [r for r in rows if r[1]] + (calibration(engine, a.calib) if a.calib else [])
+    fragile = collections.Counter(k for e in st["log"] for k in e.get("lost") or [])
     def trial(keep, ple, loss0, what):
         """Cheap loss check first, then the real tasks. Accept only if both hold."""
         t0 = time.time(); engine.apply(keep, ple); loss = engine._loss(rows); lost, reason = None, "loss"
         if loss <= loss0 + a.max_loss_rise:
-            ok, _ = score(engine, "search", a); lost = [k for k in st["base"] if not ok[k]]; reason = "tasks"
+            # tasks that broke before go first, and a hopeless cut is dropped as soon as it has lost too many
+            ok, _ = score(engine, "search", a, sorted(st["base"], key=lambda k: -fragile[k]), a.allow_lost)
+            lost = [k for k, v in ok.items() if not v]; fragile.update(lost); reason = "tasks"
         good = lost is not None and len(lost) <= a.allow_lost
-        st["log"].append(dict(what=what, accepted=good, loss=round(loss, 4), lost=lost, seconds=round(time.time() - t0)))
+        st["log"].append(dict(what=what, accepted=good, experts=len(keep[0]), params=engine.size(), loss=round(loss, 4), lost=lost, ran=len(ok) if lost is not None else 0, seconds=round(time.time() - t0)))
         print(f"{'KEEP' if good else 'UNDO'} {what}: loss {loss0:.3f} -> {loss:.3f}" + (f", lost {len(lost)} {lost}" if lost is not None else ", tasks skipped") + ("" if good else f" (failed on {reason})"), flush=True)
         if good: st.update(keep=keep, ple=ple)
         else: engine.apply(st["keep"], st["ple"])
         return good
     def holdout(tag):                                       # reported only: neither result influences which experts are cut
-        h, _ = score(engine, "holdout", a); q = quiz(engine, a); st["log"].append(dict(what=tag, holdout=sum(h.values()), trivia=q)); save(st)
+        h, _ = score(engine, "holdout", a); q = quiz(engine, a); st["log"].append(dict(what=tag, experts=len(st["keep"][0]), params=engine.size(), holdout=sum(h.values()), trivia=q)); save(st)
         print(f"holdout at {tag}: {sum(h.values())}/{len(h)} (original {sum(st['hold'].values())}); {trivia.line(q)} (original known {st['trivia']['known']})", flush=True)
 
     engine.apply(st["keep"], st["ple"])
@@ -138,8 +169,16 @@ def search(engine, a, score=score, quiz=quiz):
         elif step == 1: st["done"] = True
         else: st["step"] = step // 2
         save(st)
-    holdout(f"end, {len(st['keep'][0])} experts")
+    if not (st["log"] and "holdout" in st["log"][-1] and st["log"][-1]["what"].startswith("end")): holdout(f"end, {len(st['keep'][0])} experts")
     return st
+
+def report(st):
+    b = st["trivia"]; print(f"{st['model']}: original passed {len(st['base'])} search and {sum(st['hold'].values())} holdout tasks; {trivia.line(b)}\n")
+    print(f"{'experts':>7} {'params':>8} {'4.5-bit':>8}  result")
+    for e in st["log"]:
+        if "accepted" in e: r = f"{'KEEP' if e['accepted'] else 'undo'} {e['what']}: loss {e['loss']}, " + ("tasks skipped" if e["lost"] is None else f"lost {len(e['lost'])} of {e['ran']} run {' '.join(e['lost'])}")
+        else: r = f"---- {e['what']}: holdout {e['holdout']}/{len(st['hold'])}, {trivia.line(e['trivia'])}"
+        print(f"{e['experts']:7} {e['params'] / 1e9:7.2f}B {e['params'] * 4.5 / 8e9:6.2f}GB  {r}")
 
 def load(name, ple=True):
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
@@ -161,8 +200,14 @@ if __name__ == "__main__":
     r.add_argument("--max-loss-rise", type=float, default=0.3, help="skip the tasks if one cut raises loss by more than this")
     r.add_argument("--min-experts", type=int, default=0); r.add_argument("--milestone", type=int, default=4, help="check holdout and trivia after this many accepted cuts")
     r.add_argument("--batch", type=int, default=8); r.add_argument("--max-new", type=int, default=3072); r.add_argument("--thinking", action="store_true")
+    r.add_argument("--calib", help="folder of ordinary source code, used with the task answers to rank experts and measure loss (recommended)")
+    q = s.add_parser("report"); q.add_argument("--run", required=True)
     e = s.add_parser("export"); e.add_argument("--run", required=True); e.add_argument("--out", required=True)
     a = p.parse_args()
-    if a.cmd == "search": search(load(a.model), a)
+    f = pathlib.Path(a.run) / "state.json"
+    st = json.loads(f.read_text()) if f.exists() else None
+    if a.cmd == "search": search(load(a.model, st is None or st["ple"]), a)
+    elif st is None: p.error(f"no saved run in {a.run}")
+    elif a.cmd == "report": report(st)
     else:
-        st = json.loads((pathlib.Path(a.run) / "state.json").read_text()); export(load(st["model"], st["ple"]), st, a.out)
+        export(load(st["model"], st["ple"]), st, a.out)
