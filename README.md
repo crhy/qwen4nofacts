@@ -9,7 +9,7 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase tab
 - `repair.py`: trains a pruned model on the original's own answers, to win back lost skill
 - `test_prune.py`, `test_repair.py`: check both on a tiny random Qwen 4 model, on CPU
 
-[Experiment plan and alternate tests](EXPERIMENTS.md) · [What was fixed and why](CHANGES.md) · [Papers behind the plan](PAPERS.md) · [What JEPA papers offer](JEPA.md) · [Offline evaluation checks](test_evaluation.py)
+[Start on your own machine](LOCAL.md) · [Experiment plan and alternate tests](EXPERIMENTS.md) · [What was fixed and why](CHANGES.md) · [Papers behind the plan](PAPERS.md) · [What JEPA papers offer](JEPA.md) · [Offline evaluation checks](test_evaluation.py)
 
 A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
