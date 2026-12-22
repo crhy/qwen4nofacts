@@ -6,9 +6,10 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase tab
 - `trivia.py`: 100 general-knowledge questions, plus 20 reading controls
 - `reasoning.py`: fresh, seeded rule changes and missing-evidence controls
 - `prune.py`: the pruning search and exporter
-- `test_prune.py`: checks `prune.py` on a tiny random Qwen 4 model, on CPU
+- `repair.py`: trains a pruned model on the original's own answers, to win back lost skill
+- `test_prune.py`, `test_repair.py`: check both on a tiny random Qwen 4 model, on CPU
 
-[Experiment plan and alternate tests](EXPERIMENTS.md) · [What was fixed and why](CHANGES.md) · [What JEPA papers offer](JEPA.md) · [Offline evaluation checks](test_evaluation.py)
+[Experiment plan and alternate tests](EXPERIMENTS.md) · [What was fixed and why](CHANGES.md) · [Papers behind the plan](PAPERS.md) · [What JEPA papers offer](JEPA.md) · [Offline evaluation checks](test_evaluation.py)
 
 A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
@@ -25,12 +26,23 @@ This is the default model. Sizes are calculated, not measured:
 
 GPU memory can be spread over several cards, for example two of 80 GB. The search needs less once the phrase table is gone.
 
-1. `pip install torch transformers accelerate`, then run the checks: `python3 test_prune.py`
+1. `pip install torch transformers accelerate`, then run the checks: `python3 test_prune.py` and `python3 test_repair.py`
 2. Collect a folder of varied source code, not from this repo, for `--calib`.
-3. `python3 prune.py search --run runs/a --calib ~/some-code`
+3. `python3 prune.py search --run runs/a --calib ~/some-code --min-experts 48 --allow-lost 14`
 4. Look at the first lines of output before leaving it to run. They show how many tasks the original passes. If that is low, fix it
    first (try `--thinking --max-new 16384`), because only tasks the original passes are protected.
-5. Follow it with `python3 prune.py report --run runs/a`. About 16 experts per layer fits 4 GB; it may well stop before that.
+5. Follow it with `python3 prune.py report --run runs/a`, then `export` the result and [repair](#repair) it.
+
+**Why 48 experts:** stored at about 3 bits that is roughly 3.3 GB, which leaves a little of a 4 GB card for context. At 4.5 bits it would
+take 16 experts. A close relative, Qwen3.6-35B-A3B, survived a cut to 64 experts with some loss ([PAPERS.md](PAPERS.md)). Nobody has tested 48, or 3 bits on
+a model cut this far.
+
+**Why allow 14 lost tasks:** the default of 2 is for finding what can go for free, and would probably stop far above 48. Fourteen is about a
+fifth of the 69 tasks, on the bet that repair wins some back.
+
+**If it stalls above 48:** keep the experts in system RAM and the rest on the GPU, which llama.cpp supports for mixture-of-experts models. The rest is
+about 1.6 GB at 4.5 bits, so even 128 experts could run beside a 4 GB card with about 16 GB of RAM, more slowly. Check that your
+runtime supports Qwen 4 first.
 
 ## The tasks
 
@@ -125,14 +137,30 @@ Experts are removed whole, and every layer keeps the same number, so the export 
 `--allow-lost` (default 2) sets how many tasks may be lost in total; one or two can flip by chance.
 `--thinking` lets the model reason first. It is slower and needs a larger `--max-new`, such as 16384.
 
-| Experts per layer | Parameters, without the PLE table | At about 4.5 bits |
-|---|---|---|
-| 256 (original) | 35.1B | 19.8 GB |
-| 128 | 19.0B | 10.7 GB |
-| 64 | 10.9B | 6.2 GB |
-| 32 | 6.9B | 3.9 GB |
-| 16 | 4.9B | 2.8 GB |
-| 8 (minimum) | 3.9B | 2.2 GB |
+| Experts per layer | Parameters, without the PLE table | At about 4.5 bits | At about 3 bits |
+|---|---|---|---|
+| 256 (original) | 35.1B | 19.8 GB | 13.2 GB |
+| 128 | 19.0B | 10.7 GB | 7.1 GB |
+| 64 | 10.9B | 6.2 GB | 4.1 GB |
+| 48 | 8.9B | 5.0 GB | 3.3 GB |
+| 32 | 6.9B | 3.9 GB | 2.6 GB |
+| 16 | 4.9B | 2.8 GB | 1.8 GB |
+| 8 (minimum) | 3.9B | 2.2 GB | 1.5 GB |
 
 Sizes are calculated from the default Qwen 4 MoE text config in Transformers with 8 experts per token, not from a real checkpoint.
-A 4 GB card also has to hold the context, so aim for 3 GB or less.
+Real 3-bit files usually come out larger, because some layers are kept at higher precision. A 4 GB card also has to hold the context.
+
+A few "super experts" with extreme outputs are found before the first cut and never removed. Losing three of them broke Qwen3-30B.
+
+## Repair
+
+    python3 repair.py collect --url http://localhost:8080/v1 --model original --prompts prompts.jsonl --out answers.jsonl
+    python3 repair.py train --model pruned-model --data answers.jsonl --out repaired-model
+
+`prompts.jsonl` has one `{"prompt": "..."}` per line. The paper this follows used about 2,000. Serve the *original* model for `collect`.
+Use programming prompts that need no general knowledge, because facts in the answers get taught back. Prompts sharing 13 words in a row
+with a benchmark or trivia question are dropped.
+
+The remaining experts stay frozen. Judge the result with the holdout tasks, a fresh `reasoning.py` seed and trivia, never by its training
+loss. To cut further, run `prune.py search --model repaired-model` with a new `--run` folder. It then protects what the *repaired* model
+can do, so keep comparing with the original too.

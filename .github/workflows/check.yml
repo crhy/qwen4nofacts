@@ -18,3 +18,4 @@ jobs:
       - run: pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install transformers==5.27.1
       - run: python3 test_prune.py
+      - run: python3 test_repair.py

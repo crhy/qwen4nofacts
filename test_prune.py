@@ -3,6 +3,7 @@ import argparse, collections, json, pathlib, tempfile
 import torch
 from transformers import AutoModelForCausalLM, Qwen4MoeTextConfig
 import bench, prune, trivia
+torch.set_num_threads(1)                                     # far faster for tiny tensors
 
 class Tok:                                                   # character tokenizer: enough to drive the real code
     pad_token_id = eos_token_id = 0
@@ -41,6 +42,13 @@ with torch.inference_mode():
   for t in range(len(x)):
     for s in range(2): alone[ix[t, s].item()].append(e.blocks[1].experts(x[t:t + 1], ix[t:t + 1, s:s + 1], w[t:t + 1, s:s + 1]).norm().item())
 assert len(x) == 6 and all(abs(reap[1][i].item() - (sum(alone[i]) / len(alone[i]) if alone[i] else 0)) < 1e-4 for i in range(8))
+# one expert with huge outputs is found, by its original number, and never cut however low it scores
+e.apply(keep, True); b = e.blocks[1].experts; old = b.down_proj.data.clone()
+rows = [([5, 6, 7], [8, 9, 10])]; seen.clear(); h = b.register_forward_pre_hook(lambda m, args: seen.append(args)); e._loss(rows); h.remove()
+s = seen[0][1][0, 0].item(); b.down_proj.data[s] *= 1000
+assert e.super_experts(rows) == [[], [keep[1][s]], [], []]; b.down_proj.data = old; e.apply(allk, True)
+assert prune.choose([[2, 4, 6, 8]], [torch.tensor([.1, .4, .3, .2])], [[2]], 2) == [[2, 4]]
+assert prune.choose([[2, 4, 6, 8]], [torch.tensor([.1, .4, .3, .2])], [[]], 2) == [[4, 6]]
 # With normalization disabled the selected probabilities need not sum to one.
 for block in e.blocks:
     block.gate.norm_topk_prob = False

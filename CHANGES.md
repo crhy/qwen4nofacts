@@ -9,6 +9,7 @@ Nothing here has been tried on the real Qwen 4 yet. "Checked" means on a tiny ra
 | Rank experts by REAP score (weight × output size, averaged over the tokens that chose them), not total use | Total use throws away experts that are rarely called but matter when they are. On Qwen3-30B with half the experts gone, the REAP paper reports a code average of 0.541 for REAP and 0.452 for ranking by use (original 0.558). `--rank usage` keeps the old way for comparison. Checked against running each expert alone. |
 | `--calib` adds ordinary source code to the ranking | Ranking only on the benchmark's own answers would keep the experts that suit these 69 tasks. |
 | `--calib` skips prose files | In the REAM paper, general web text in the mix wrecked coding (numbers in [JEPA.md](JEPA.md)). A README is general text. |
+| Super experts are found on the original model and never cut | Removing three from Qwen3-30B-A3B left it repeating itself. A paper's rule finds them by their extreme output spikes. |
 | Rank from the router's real output | Recomputing the routing could differ from what the model does. |
 | Try removing the phrase table first | It is a lookup table, so it is the cheapest guess at where rote phrases sit. |
 
@@ -25,6 +26,15 @@ Nothing here has been tried on the real Qwen 4 yet. "Checked" means on a tiny ra
 | Three unclear prompts reworded, two sizes raised, one task renamed | The prompts allowed a correct answer to fail; the sizes let slow solutions pass; the name gave the wrong idea. |
 | Tasks marked `classic` or `novel` | Textbook problems can be recalled, not solved. |
 
+## Winning skill back
+
+| Change | Why |
+|---|---|
+| `repair.py` trains the pruned model on the original's own answers | On Qwen3.6-35B-A3B cut to 64 experts, this recovered about half the HumanEval+ loss in under three hours. |
+| Training uses exactly the weights that get saved, and stops if the experts changed or nothing did | That paper twice tested an unrepaired model by mistake, once because small updates were rounded away. |
+| Prompts that overlap the tests are dropped | Otherwise repair could teach the answers. |
+| The first-run guide aims for 48 experts at 3 bits, not 16 at 4.5 bits | It removes 81% of experts instead of 94%, much closer to what has been shown to work. |
+
 ## Running for days without surprises
 
 | Change | Why |
@@ -39,7 +49,8 @@ Nothing here has been tried on the real Qwen 4 yet. "Checked" means on a tiny ra
 
 ## Still open
 
-- 4 GB needs about 16 of 256 experts per layer. The REAP and REAM papers stop at removing 50%. We need about 94%, which neither supports.
+- 4 GB needs about 48 of 256 experts per layer at 3 bits. The deepest coding result we found keeps 64, on Qwen3.6, with a real loss.
+- The fact-removal edit in [PAPERS.md](PAPERS.md) is a plan, not code.
 - REAP used about 2 million calibration tokens for models this size. The default here is up to 64 files of 1,024 tokens plus the
   task answers, so scores for rarely chosen experts are noisy. Raise `--calib-pieces` for a real run.
 - A lower trivia score shows less recall on these questions. It does not prove the facts are gone.

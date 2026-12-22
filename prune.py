@@ -56,23 +56,36 @@ class Engine:
                 tot += sum(torch.nn.functional.cross_entropy(l.float(), t, reduction="sum").item() for l, t in zip(logits.split(256), y.split(256))); n += len(a)
         return tot / n
 
-    def loss_and_reap(self, rows):
-        """Also return, per layer, each current expert's REAP score (arXiv 2510.13999, eq. 9): the mean of routing weight times
-        output norm over the tokens that chose it. Unlike total use, this spares experts that are rare but matter when called."""
-        tot = [torch.zeros(len(k), dtype=torch.float64) for k in self.now]; cnt = [t.clone() for t in tot]
+    def _watch(self, rows, see):
+        """Loss, while calling see(layer, expert, its raw outputs, their routing weights) for every expert that runs."""
         def hook(i):
             def f(experts, args):
                 x, ix, w = args
                 for e in ix.unique().tolist():
                     t, s = torch.where(ix == e)
                     gate, up = torch.nn.functional.linear(x[t], experts.gate_up_proj[e]).chunk(2, -1)
-                    y = torch.nn.functional.linear(experts.act_fn(gate) * up, experts.down_proj[e])
-                    tot[i][e] += (y.float().norm(dim=-1) * w[t, s].float()).double().sum().item(); cnt[i][e] += len(t)
+                    see(i, e, torch.nn.functional.linear(experts.act_fn(gate) * up, experts.down_proj[e]).float(), w[t, s].float())
             return f
         hs = [b.experts.register_forward_pre_hook(hook(i)) for i, b in enumerate(self.blocks)]
-        try: return self._loss(rows), [t / c.clamp(min=1) for t, c in zip(tot, cnt)]       # never chosen: 0, so first to go
+        try: return self._loss(rows)
         finally:
             for h in hs: h.remove()
+
+    def loss_and_reap(self, rows):
+        """Also return, per layer, each current expert's REAP score (arXiv 2510.13999, eq. 9): the mean of routing weight times
+        output norm over the tokens that chose it. Unlike total use, this spares experts that are rare but matter when called."""
+        tot = [torch.zeros(len(k), dtype=torch.float64) for k in self.now]; cnt = [t.clone() for t in tot]
+        def see(i, e, y, w): tot[i][e] += (y.norm(dim=-1) * w).double().sum().item(); cnt[i][e] += len(y)
+        return self._watch(rows, see), [t / c.clamp(min=1) for t, c in zip(tot, cnt)]      # never chosen: 0, so first to go
+
+    def super_experts(self, rows):
+        """Per layer, original ids of experts with extreme output spikes; losing a few of these can break a model (arXiv 2507.23279).
+        The paper also requires the layer to be one that builds up huge activations; leaving that out can only protect more."""
+        top = torch.zeros(len(self.blocks), len(self.now[0]))
+        def see(i, e, y, w): top[i, e] = max(top[i, e].item(), y.abs().max().item())
+        self._watch(rows, see)
+        hit = (top > torch.quantile(top.flatten(), 0.995)) & (top > top.max() / 10)
+        return [[k[e] for e in h.nonzero().flatten().tolist()] for k, h in zip(self.now, hit)]
 
     def loss_and_usage(self, rows):
         """Also return, per layer, how much routing weight each current expert receives."""
@@ -138,6 +151,14 @@ def calibration(engine, path, pieces, limit=1024):
     assert rows, f"no usable source files in {path}"
     return rows[::max(1, -(-len(rows) // pieces))]
 
+def choose(keep, scores, protect, n):
+    """The n best experts of each layer. Protected ones come first."""
+    out = []
+    for k, u, safe in zip(keep, scores, protect):
+        u = u.clone(); u[[i for i, e in enumerate(k) if e in safe]] = float("inf")
+        out.append(sorted(k[i] for i in u.argsort(descending=True, stable=True)[:n].tolist()))
+    return out
+
 def search(engine, a, score=score, quiz=quiz):
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True); path = run / "state.json"
     def save(st):
@@ -167,6 +188,10 @@ def search(engine, a, score=score, quiz=quiz):
     fragile = collections.Counter(k for e in st["log"] if "accepted" in e for k in e.get("lost") or [])
     if not rows:
         raise ValueError("no answer tokens available for calibration")
+    if "super" not in st:                                   # found once, on the original model
+        engine.apply([list(range(engine.n))] * len(engine.blocks), bool(engine.ple))
+        st["super"] = engine.super_experts(rows); save(st)
+        print(f"{sum(map(len, st['super']))} super experts protected: " + ", ".join(f"layer {i} {k}" for i, k in enumerate(st["super"]) if k), flush=True)
     def trial(keep, ple, loss0, what):
         """Cheap loss check first, then the real tasks. Accept only if both hold."""
         t0 = time.time(); engine.apply(keep, ple); loss = engine._loss(rows); lost, reason = None, "loss"
@@ -210,7 +235,7 @@ def search(engine, a, score=score, quiz=quiz):
         n = len(st["keep"][0]); step = min(st["step"], n - max(a.min_experts, engine.top_k))
         if step < 1: st["done"] = True; save(st); break
         loss0, use = (engine.loss_and_reap if a.rank == "reap" else engine.loss_and_usage)(rows)            # re-ranked each time: routing shifts after a cut
-        keep = [sorted(k[i] for i in u.argsort(descending=True, stable=True)[:n - step].tolist()) for k, u in zip(st["keep"], use)]
+        keep = choose(st["keep"], use, st["super"], n - step)
         if trial(keep, st["ple"], loss0, f"{n} -> {n - step} experts per layer"):
             accepted += 1
             checkpoint(f"{n - step} experts" if accepted % a.milestone == 0 else None)
@@ -223,11 +248,11 @@ def search(engine, a, score=score, quiz=quiz):
 
 def report(st):
     b = st["trivia"]; print(f"{st['model']}: original passed {len(st['base'])} search and {sum(st['hold'].values())} holdout tasks; {trivia.line(b)}\n")
-    print(f"{'experts':>7} {'params':>8} {'4.5-bit':>8}  result")
+    print(f"{'experts':>7} {'params':>8} {'4.5-bit':>8} {'3-bit':>8}  result")
     for e in st["log"]:
         if "accepted" in e: r = f"{'KEEP' if e['accepted'] else 'undo'} {e['what']}: loss {e['loss']}, " + ("tasks skipped" if e["lost"] is None else f"lost {len(e['lost'])} of {e['ran']} run {' '.join(e['lost'])}")
         else: r = f"---- {e['what']}: holdout {e['holdout']}/{len(st['hold'])}, {trivia.line(e['trivia'])}"
-        print(f"{e['experts']:7} {e['params'] / 1e9:7.2f}B {e['params'] * 4.5 / 8e9:6.2f}GB  {r}")
+        print(f"{e['experts']:7} {e['params'] / 1e9:7.2f}B {e['params'] * 4.5 / 8e9:6.2f}GB {e['params'] * 3 / 8e9:6.2f}GB  {r}")
 
 def load(name, ple=True):
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
