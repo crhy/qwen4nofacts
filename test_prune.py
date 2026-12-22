@@ -34,6 +34,20 @@ assert torch.allclose(cut, want, atol=1e-4) and not torch.allclose(cut, full, at
 e.apply(keep, False); bare = logits(e.model); assert not torch.allclose(bare, cut, atol=1e-2)
 e.apply(allk, True); assert torch.equal(logits(e.model), full)                      # undo is exact
 loss, use = e.loss_and_usage([([5, 6, 7], [8, 9, 10])]); assert all(abs(u.sum().item() - 6) < 1e-3 for u in use)
+# With normalization disabled the selected probabilities need not sum to one.
+for block in e.blocks:
+    block.gate.norm_topk_prob = False
+_, raw = e.loss_and_usage([([5, 6, 7], [8, 9, 10])])
+assert all(0 < u.sum().item() < 6 for u in raw)
+for block in e.blocks:
+    block.gate.norm_topk_prob = True
+for bad in ([0, 0], [-1, 2], [1, 8]):
+    try:
+        e.apply([bad] * 4, False)
+    except ValueError:
+        assert e.now == allk and torch.equal(logits(e.model), full)
+    else:
+        raise AssertionError("invalid experts accepted")
 assert len(e.generate(["a", "bbb", "cc"], 2, 5, False)) == 3
 
 # an exported model reloads as a normal, smaller model with identical output
@@ -43,7 +57,7 @@ with tempfile.TemporaryDirectory() as d:
     m = AutoModelForCausalLM.from_pretrained(d).float().eval()
     assert m.config.num_experts == 5 and sum(p.numel() for p in m.parameters()) < size and torch.allclose(logits(m), bare, atol=1e-4)
 
-# the search accepts, halves, stops, logs and resumes correctly, using a scorer that breaks when expert 6 of layer 2 or too many go
+# the search accepts, halves, stops, logs and resumes correctly, using a scorer that breaks when too many experts go
 e = tiny(); calls = []
 def fake(engine, split, a):
     ts = [t["id"] for t in bench.TASKS if t["split"] == split]; calls.append(split)
@@ -58,6 +72,42 @@ with tempfile.TemporaryDirectory() as d:
     assert st["trivia"]["known"] == 100 and st["log"][-1]["trivia"]["known"] == 0 and st["log"][-1]["trivia"]["unsure"] == 100
     assert json.loads((pathlib.Path(d) / "state.json").read_text())["keep"] == st["keep"]
     n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake, fakequiz); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == ["holdout"]
+    assert st2["log"][-1]["lost"] == st2["log"][-1]["gained"] == []
+    # Resume just after the first expert cut. The next accepted cut is a milestone.
+    a.run = d + "/interrupted"
+    def interrupted(engine, split, args):
+        if len(engine.now[0]) < 5:
+            raise InterruptedError
+        return fake(engine, split, args)
+    try:
+        prune.search(tiny(), a, interrupted, fakequiz)
+    except InterruptedError:
+        pass
+    else:
+        raise AssertionError("did not simulate an interrupted search")
+    def interrupt_report(engine, split, args):
+        if split == "holdout":
+            raise InterruptedError
+        return fake(engine, split, args)
+    try:
+        prune.search(tiny(), a, interrupt_report, fakequiz)
+    except InterruptedError:
+        pass
+    else:
+        raise AssertionError("missed a milestone after resume")
+    n = len(calls)
+    continued = prune.search(tiny(), a, fake, fakequiz)
+    assert calls[n] == "holdout" and "pending_holdout" not in continued
+    assert continued["keep"] == st["keep"]
+    assert any(event["what"] == "4 experts" for event in continued["log"])
+    a.thinking = True
+    try:
+        prune.search(tiny(), a, fake, fakequiz)
+    except ValueError as error:
+        assert "settings" in str(error)
+    else:
+        raise AssertionError("resumed with changed generation settings")
+    a.thinking = False
     a.run, a.max_loss_rise = d + "/b", -99                                           # an impossible loss limit must reject every cut
     st = prune.search(tiny(), a, fake, fakequiz); assert len(st["keep"][0]) == 8 and st["ple"] is True
 

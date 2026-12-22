@@ -27,7 +27,11 @@ class Engine:
         self.now = [list(range(self.n)) for _ in self.blocks]
 
     def apply(self, keep, ple):
-        assert len(keep) == len(self.blocks) and len({len(k) for k in keep}) == 1 and len(keep[0]) >= self.top_k
+        if (len(keep) != len(self.blocks) or len({len(k) for k in keep}) != 1
+                or len(keep[0]) < self.top_k
+                or any(any(type(i) is not int or not 0 <= i < self.n for i in k)
+                       or len(set(k)) != len(k) for k in keep)):
+            raise ValueError("invalid expert selection")
         for b, ps, os_, k, old in zip(self.blocks, self.params, self.orig, keep, self.now):
             if k != old:
                 for p, o in zip(ps, os_): p.data = o[k].to(p.device)
@@ -51,13 +55,15 @@ class Engine:
         """Also return, per layer, how much routing weight each current expert receives."""
         use = [torch.zeros(len(k), dtype=torch.float64) for k in self.now]
         def hook(i):
-            def f(gate, args):
-                x = args[0].reshape(-1, args[0].shape[-1])
-                w, ix = torch.nn.functional.linear(x, gate.weight).float().softmax(-1).topk(self.top_k, -1)
-                w = w / w.sum(-1, keepdim=True)
+            def f(gate, args, output):
+                # Read the actual Qwen routing decision, including norm_topk_prob.
+                # Replaying the projection costs a second matmul and can change weights.
+                _, w, ix = output
+                if w.shape != ix.shape or ix.shape[-1] != self.top_k:
+                    raise ValueError("unexpected router output")
                 use[i].index_add_(0, ix.flatten().cpu(), w.flatten().double().cpu())
             return f
-        hs = [b.gate.register_forward_pre_hook(hook(i)) for i, b in enumerate(self.blocks)]
+        hs = [b.gate.register_forward_hook(hook(i)) for i, b in enumerate(self.blocks)]
         try: return self._loss(rows), use
         finally:
             for h in hs: h.remove()
@@ -93,19 +99,27 @@ def search(engine, a, score=score, quiz=quiz):
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True); path = run / "state.json"
     def save(st):
         tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(st)); tmp.replace(path)
+    settings = {k: getattr(a, k) for k in ("thinking", "max_new", "batch", "step", "min_experts",
+                                           "max_loss_rise", "allow_lost", "milestone")}
+    settings.update(coding=bench.suite_id(bench.TASKS), trivia=bench.suite_id(trivia.ITEMS))
     if path.exists():
-        st = json.loads(path.read_text()); assert st["model"] == a.model, "this run folder belongs to another model"
+        st = json.loads(path.read_text())
+        if st["model"] != a.model or st.get("settings") != settings:
+            raise ValueError("model, settings or tasks differ, or legacy run. Use a new --run directory")
     else:
         print("scoring the original model", flush=True)
         ok, texts = score(engine, "search", a); hold, _ = score(engine, "holdout", a); facts = quiz(engine, a)
-        st = dict(model=a.model, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold, trivia=facts,
+        st = dict(model=a.model, settings=settings, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold, trivia=facts,
                   base=[k for k, v in ok.items() if v], answers={k: texts[k] for k, v in ok.items() if v})
-        assert st["base"], "the original model passed no tasks: check the model, chat template and --max-new"
+        if not st["base"]:
+            raise ValueError("the original model passed no tasks: check the model, chat template and --max-new")
         save(st)
         print(f"original: search {len(st['base'])}/{len(ok)}, holdout {sum(hold.values())}/{len(hold)}; {trivia.line(facts)}", flush=True)
     by = {t["id"]: t for t in bench.TASKS}
     rows = [(engine.chat_ids(bench.prompt_for(by[k]), a.thinking), engine.tok(x, add_special_tokens=False)["input_ids"][:a.max_new]) for k, x in st["answers"].items()]
     rows = [r for r in rows if r[1]]
+    if not rows:
+        raise ValueError("no answer tokens available for calibration")
     def trial(keep, ple, loss0, what):
         """Cheap loss check first, then the real tasks. Accept only if both hold."""
         t0 = time.time(); engine.apply(keep, ple); loss = engine._loss(rows); lost, reason = None, "loss"
@@ -118,23 +132,40 @@ def search(engine, a, score=score, quiz=quiz):
         else: engine.apply(st["keep"], st["ple"])
         return good
     def holdout(tag):                                       # reported only: neither result influences which experts are cut
-        h, _ = score(engine, "holdout", a); q = quiz(engine, a); st["log"].append(dict(what=tag, holdout=sum(h.values()), trivia=q)); save(st)
+        h, _ = score(engine, "holdout", a)
+        lost, gained = bench.changes(st["hold"], h)
+        q = quiz(engine, a)
+        st["log"].append(dict(what=tag, holdout=sum(h.values()), lost=lost, gained=gained, trivia=q))
+        st.pop("pending_holdout", None)
+        save(st)
+        print(f"holdout lost {lost}, gained {gained}", flush=True)
         print(f"holdout at {tag}: {sum(h.values())}/{len(h)} (original {sum(st['hold'].values())}); {trivia.line(q)} (original known {st['trivia']['known']})", flush=True)
 
+    def checkpoint(tag=None):
+        # An interrupted evaluation must be retried before another cut.
+        if tag:
+            st["pending_holdout"] = tag
+        save(st)
+        if tag:
+            holdout(tag)
+
     engine.apply(st["keep"], st["ple"])
+    if st.get("pending_holdout"):
+        holdout(st["pending_holdout"])
     if st["ple"] and not any(e["what"] == "phrase table" for e in st["log"]):
-        good = trial(st["keep"], False, engine._loss(rows), "phrase table"); save(st)
-        if good: holdout("no phrase table")
+        good = trial(st["keep"], False, engine._loss(rows), "phrase table")
+        checkpoint("no phrase table" if good else None)
     st["step"] = st["step"] or max(1, int(engine.n * a.step))
-    accepted = 0
+    accepted = sum(e.get("accepted", False) for e in st["log"] if e["what"] != "phrase table")
     while not st["done"]:
         n = len(st["keep"][0]); step = min(st["step"], n - max(a.min_experts, engine.top_k))
         if step < 1: st["done"] = True; save(st); break
         loss0, use = engine.loss_and_usage(rows)            # re-ranked each time: routing shifts after a cut
         keep = [sorted(k[i] for i in u.argsort(descending=True, stable=True)[:n - step].tolist()) for k, u in zip(st["keep"], use)]
         if trial(keep, st["ple"], loss0, f"{n} -> {n - step} experts per layer"):
-            accepted += 1; save(st)
-            if accepted % a.milestone == 0: holdout(f"{n - step} experts")
+            accepted += 1
+            checkpoint(f"{n - step} experts" if accepted % a.milestone == 0 else None)
+            continue
         elif step == 1: st["done"] = True
         else: st["step"] = step // 2
         save(st)
@@ -163,6 +194,9 @@ if __name__ == "__main__":
     r.add_argument("--batch", type=int, default=8); r.add_argument("--max-new", type=int, default=3072); r.add_argument("--thinking", action="store_true")
     e = s.add_parser("export"); e.add_argument("--run", required=True); e.add_argument("--out", required=True)
     a = p.parse_args()
-    if a.cmd == "search": search(load(a.model), a)
+    if a.cmd == "search":
+        if min(a.batch, a.max_new, a.milestone) < 1 or min(a.allow_lost, a.min_experts) < 0 or not 0 < a.step <= 1:
+            p.error("check batch, max-new, milestone, allow-lost, min-experts and step (0 < step <= 1)")
+        search(load(a.model), a)
     else:
         st = json.loads((pathlib.Path(a.run) / "state.json").read_text()); export(load(st["model"], st["ple"]), st, a.out)

@@ -9,6 +9,7 @@
 WARNING: `run` executes code written by the model. Time and memory are limited but this is NOT a security
 sandbox. Run it in a container or VM with no network and nothing you care about.
 """
+import hashlib
 import argparse, collections, concurrent.futures as cf, json, os, pathlib, re, resource, secrets, signal, sqlite3, subprocess, sys, tempfile, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -118,7 +119,23 @@ def ask(a, prompt, i):
     with urllib.request.urlopen(req, timeout=a.timeout) as r: c = json.load(r)["choices"][0]
     return c["message"].get("content") or "", c.get("finish_reason")
 
+def suite_id(tasks):
+    """Detect edits to prompts, hidden tests and split assignments."""
+    data = json.dumps(tasks, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def changes(before, after):
+    if not before or before.keys() != after.keys():
+        raise ValueError("expected identical nonempty task sets")
+    lost = sorted(k for k in before if before[k] and not after[k])
+    gained = sorted(k for k in before if not before[k] and after[k])
+    return lost, gained
+
+
 def cmd_run(a):
+    if min(a.samples, a.parallel, a.max_tokens) < 1:
+        sys.exit("samples, parallel and max-tokens must be positive")
     tasks = [t for t in TASKS if a.split in ("all", t["split"])]
     def one(t):
         res = []
@@ -133,19 +150,45 @@ def cmd_run(a):
             k = sum(r["ok"] for r in res)
             out[t["id"]] = dict(cat=t["cat"], split=t["split"], passed=k * 2 > len(res), rate=k / len(res), samples=res)
             print("PASS" if out[t["id"]]["passed"] else "fail", f"{k}/{len(res)}", t["id"], flush=True)
-    pathlib.Path(a.out).write_text(json.dumps(dict(model=a.model, temperature=a.temperature, samples=a.samples, tasks=out), indent=1))
+    pathlib.Path(a.out).write_text(json.dumps(dict(model=a.model, temperature=a.temperature, samples=a.samples, max_tokens=a.max_tokens, suite=suite_id(tasks), tasks=out), indent=1))
     by = collections.defaultdict(list)
     for k, r in out.items(): by[r["cat"]].append(r["passed"]); by["split:" + r["split"]].append(r["passed"]); by["type:" + NOVELTY[k]].append(r["passed"])
     for c, v in sorted(by.items()): print(f"{c:18} {sum(v)}/{len(v)}")
     cut = sum(s["finish"] == "length" for r in out.values() for s in r["samples"])
     print(f"TOTAL {sum(r['passed'] for r in out.values())}/{len(out)}" + (f"   ({cut} answers hit --max-tokens)" if cut else ""))
 
+def compare(base, candidate):
+    b, c = base["tasks"], candidate["tasks"]
+    for field in ("suite", "temperature", "samples", "max_tokens"):
+        if base.get(field) != candidate.get(field):
+            raise ValueError(f"different {field} values")
+    for run in (b, c):
+        if any(type(row["passed"]) is not bool for row in run.values()):
+            raise ValueError("invalid task verdict")
+    lost, gained = changes({k: v["passed"] for k, v in b.items()},
+                           {k: v["passed"] for k, v in c.items()})
+    if any(b[k]["split"] != c[k]["split"] for k in b):
+        raise ValueError("different task splits")
+    return lost, gained
+
+
 def cmd_compare(a):
-    b, c = (json.loads(pathlib.Path(p).read_text())["tasks"] for p in (a.baseline, a.candidate))
-    common = [k for k in b if k in c]
-    lost = [k for k in common if b[k]["passed"] and not c[k]["passed"]]
-    gained = [k for k in common if c[k]["passed"] and not b[k]["passed"]]
-    print(f"{len(common)} shared tasks: baseline {sum(b[k]['passed'] for k in common)}, candidate {sum(c[k]['passed'] for k in common)}")
+    try:
+        base, candidate = (json.loads(pathlib.Path(p).read_text()) for p in (a.baseline, a.candidate))
+        lost, gained = compare(base, candidate)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        print(f"Cannot compare runs: {exc}", file=sys.stderr)
+        sys.exit(2)
+    if not base.get("suite"):
+        print("Legacy results: task contents and token budgets cannot be verified", file=sys.stderr)
+    b = base["tasks"]
+    for group in ("all", "novel", "classic"):
+        ids = [k for k in b if group == "all" or NOVELTY.get(k) == group]
+        if ids:
+            passed = [k for k in ids if b[k]["passed"]]
+            retained = sum(k not in lost for k in passed)
+            print(f"{group}: retained {retained}/{len(passed)} baseline passes, "
+                  f"gained {sum(k in gained for k in ids)}, total {len(ids)}")
     for k in lost: print("LOST  ", b[k]["split"], k)
     for k in gained: print("GAINED", b[k]["split"], k)
     sys.exit(bool(lost))
