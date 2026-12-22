@@ -2,7 +2,7 @@
 import argparse, json, pathlib, tempfile
 import torch
 from transformers import AutoModelForCausalLM, Qwen4MoeTextConfig
-import bench, prune
+import bench, prune, trivia
 
 class Tok:                                                   # character tokenizer: enough to drive the real code
     pad_token_id = eos_token_id = 0
@@ -49,16 +49,19 @@ def fake(engine, split, a):
     ts = [t["id"] for t in bench.TASKS if t["split"] == split]; calls.append(split)
     bad = len(engine.now[0]) < 4
     return {t: not (bad and i < 5) for i, t in enumerate(ts)}, {t: "x = 1" for t in ts}
+fakequiz = lambda engine, a: trivia.summary({t["id"]: "I don't know" if len(engine.now[0]) < 8 else t["accept"][0] for t in trivia.ITEMS})
 with tempfile.TemporaryDirectory() as d:
     a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False)
-    st = prune.search(e, a, fake)
+    st = prune.search(e, a, fake, fakequiz)
     assert len(st["keep"][0]) == 4 and st["ple"] is False and st["done"] and len(e.now[0]) == 4
     assert [x["accepted"] for x in st["log"] if "accepted" in x][-1] is False
+    assert st["trivia"]["known"] == 100 and st["log"][-1]["trivia"]["known"] == 0 and st["log"][-1]["trivia"]["unsure"] == 100
     assert json.loads((pathlib.Path(d) / "state.json").read_text())["keep"] == st["keep"]
-    n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == ["holdout"]
+    n = len(calls); e2 = tiny(); st2 = prune.search(e2, a, fake, fakequiz); assert st2["keep"] == st["keep"] and e2.now == e.now and calls[n:] == ["holdout"]
     a.run, a.max_loss_rise = d + "/b", -99                                           # an impossible loss limit must reject every cut
-    st = prune.search(tiny(), a, fake); assert len(st["keep"][0]) == 8 and st["ple"] is True
+    st = prune.search(tiny(), a, fake, fakequiz); assert len(st["keep"][0]) == 8 and st["ple"] is True
 
 # the real scorer runs end to end on real model output
 r, _ = prune.score(e, "holdout", argparse.Namespace(batch=16, max_new=4, thinking=False)); assert len(r) == 31 and not any(r.values())
+q = prune.quiz(e, argparse.Namespace(batch=40, max_new=4, thinking=False)); assert q["known"] + q["made_up"] + q["unsure"] == 100 and q["known"] < 5
 print("all prune checks passed")

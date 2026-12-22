@@ -9,7 +9,7 @@ Runs model-written code: use a container or VM without network access. Needs tor
 """
 import argparse, concurrent.futures as cf, json, os, pathlib, time
 import torch
-import bench
+import bench, trivia
 
 class Engine:
     def __init__(self, model, tok):
@@ -85,7 +85,11 @@ def score(engine, split, a):
     with cf.ThreadPoolExecutor(min(4, os.cpu_count())) as ex: oks = list(ex.map(lambda z: bench.check(z[0], bench.extract(z[1]))[0], zip(tasks, texts)))
     return {t["id"]: ok for t, ok in zip(tasks, oks)}, {t["id"]: x for t, x in zip(tasks, texts)}
 
-def search(engine, a, score=score):
+def quiz(engine, a):
+    texts = engine.generate([t["prompt"] for t in trivia.ITEMS], a.batch, a.max_new if a.thinking else 64, a.thinking)
+    return trivia.summary({t["id"]: x for t, x in zip(trivia.ITEMS, texts)})
+
+def search(engine, a, score=score, quiz=quiz):
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True); path = run / "state.json"
     def save(st):
         tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(st)); tmp.replace(path)
@@ -93,12 +97,12 @@ def search(engine, a, score=score):
         st = json.loads(path.read_text()); assert st["model"] == a.model, "this run folder belongs to another model"
     else:
         print("scoring the original model", flush=True)
-        ok, texts = score(engine, "search", a); hold, _ = score(engine, "holdout", a)
-        st = dict(model=a.model, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold,
+        ok, texts = score(engine, "search", a); hold, _ = score(engine, "holdout", a); facts = quiz(engine, a)
+        st = dict(model=a.model, keep=engine.now, ple=bool(engine.ple), step=None, done=False, log=[], hold=hold, trivia=facts,
                   base=[k for k, v in ok.items() if v], answers={k: texts[k] for k, v in ok.items() if v})
         assert st["base"], "the original model passed no tasks: check the model, chat template and --max-new"
         save(st)
-        print(f"original: search {len(st['base'])}/{len(ok)}, holdout {sum(hold.values())}/{len(hold)}", flush=True)
+        print(f"original: search {len(st['base'])}/{len(ok)}, holdout {sum(hold.values())}/{len(hold)}; {trivia.line(facts)}", flush=True)
     by = {t["id"]: t for t in bench.TASKS}
     rows = [(engine.chat_ids(bench.prompt_for(by[k]), a.thinking), engine.tok(x, add_special_tokens=False)["input_ids"][:a.max_new]) for k, x in st["answers"].items()]
     rows = [r for r in rows if r[1]]
@@ -113,9 +117,9 @@ def search(engine, a, score=score):
         if good: st.update(keep=keep, ple=ple)
         else: engine.apply(st["keep"], st["ple"])
         return good
-    def holdout(tag):
-        h, _ = score(engine, "holdout", a); st["log"].append(dict(what=tag, holdout=sum(h.values()))); save(st)
-        print(f"holdout at {tag}: {sum(h.values())}/{len(h)} (original {sum(st['hold'].values())})", flush=True)
+    def holdout(tag):                                       # reported only: neither result influences which experts are cut
+        h, _ = score(engine, "holdout", a); q = quiz(engine, a); st["log"].append(dict(what=tag, holdout=sum(h.values()), trivia=q)); save(st)
+        print(f"holdout at {tag}: {sum(h.values())}/{len(h)} (original {sum(st['hold'].values())}); {trivia.line(q)} (original known {st['trivia']['known']})", flush=True)
 
     engine.apply(st["keep"], st["ple"])
     if st["ple"] and not any(e["what"] == "phrase table" for e in st["log"]):
@@ -155,7 +159,7 @@ if __name__ == "__main__":
     r.add_argument("--step", type=float, default=0.125, help="first cut, as a share of each layer's experts; halved after each failure")
     r.add_argument("--allow-lost", type=int, default=2, help="tasks the original passed that a cut may lose in total")
     r.add_argument("--max-loss-rise", type=float, default=0.3, help="skip the tasks if one cut raises loss by more than this")
-    r.add_argument("--min-experts", type=int, default=0); r.add_argument("--milestone", type=int, default=4, help="check holdout after this many accepted cuts")
+    r.add_argument("--min-experts", type=int, default=0); r.add_argument("--milestone", type=int, default=4, help="check holdout and trivia after this many accepted cuts")
     r.add_argument("--batch", type=int, default=8); r.add_argument("--max-new", type=int, default=3072); r.add_argument("--thinking", action="store_true")
     e = s.add_parser("export"); e.add_argument("--run", required=True); e.add_argument("--out", required=True)
     a = p.parse_args()

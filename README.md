@@ -4,6 +4,7 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by removing its phrase memory and
 tasks check that it can still code. **Status: tools only. No real model has been scored or pruned yet.**
 
 - `bench.py`, `tasks_*.py`: the 100 tasks and their runner
+- `trivia.py`: 100 general-knowledge questions, to measure how many facts are left
 - `prune.py`: the pruning search and exporter
 - `test_prune.py`: checks `prune.py` on a tiny random Qwen 4 model, on CPU
 
@@ -29,7 +30,7 @@ language knowledge; if they fall first, it hit reasoning.
 Tasks are also marked `classic` (38 well-known textbook problems a model may simply recall) or `novel` (62). The run summary shows
 both. For this project, `novel` is the number to trust.
 
-Not covered: multi-file projects, long inputs, using tools over several turns, or how much trivia the model still knows.
+Not covered: multi-file projects, long inputs, or using tools over several turns.
 
 ## Use
 
@@ -42,6 +43,23 @@ Not covered: multi-file projects, long inputs, using tools over several turns, o
 
 Any OpenAI-compatible server works, llama-server included. Set `BENCH_API_KEY` if it needs a key.
 `--samples 3 --temperature 0.6` counts a task as passed only on a majority, which is steadier than one try.
+
+## Trivia test
+
+    python3 trivia.py selfcheck
+    python3 trivia.py run --url http://localhost:8080/v1 --model original --out trivia-base.json
+
+| Score | Meaning | Goal |
+|---|---|---|
+| known (of 100) | correct from memory | low |
+| made up | wrong answer given as if true | low |
+| unsure | says it does not know | high |
+| reading (of 20) | uses an invented fact given in the prompt | stay high |
+
+Low `known` with high `reading` means facts are gone and the model still works. If both fall, the model is just broken.
+Pruning can lower `known` but rarely teaches a model to say "I don't know"; if `made up` rises instead, that needs training.
+Programming facts are left out, because coding needs them. `prune.py` reports these scores with every holdout check and never uses
+them to choose a cut.
 
 ## Pruning
 

@@ -111,8 +111,8 @@ def check(t, code):
     ok = rc == 0 and out.rstrip().endswith(tok)
     return ok, "" if ok else (err or out)[-400:]
 
-def ask(a, t, i):
-    body = {"model": a.model, "messages": [{"role": "user", "content": prompt_for(t)}], "temperature": a.temperature, "seed": 1000 + i, "max_tokens": a.max_tokens}
+def ask(a, prompt, i):
+    body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "temperature": a.temperature, "seed": 1000 + i, "max_tokens": a.max_tokens}
     req = urllib.request.Request(a.url.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
                                  {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ.get("BENCH_API_KEY", "none")})
     with urllib.request.urlopen(req, timeout=a.timeout) as r: c = json.load(r)["choices"][0]
@@ -123,7 +123,7 @@ def cmd_run(a):
     def one(t):
         res = []
         for i in range(a.samples):
-            text, fin = ask(a, t, i)              # a connection error stops the run: it must not look like a lost skill
+            text, fin = ask(a, prompt_for(t), i)              # a connection error stops the run: it must not look like a lost skill
             ok, why = check(t, extract(text))
             res.append(dict(ok=ok, why=why, finish=fin, text=text))
         return t, res
