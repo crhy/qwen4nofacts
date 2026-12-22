@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove the phrase-memory table and the least-used experts from a mixture-of-experts model while it keeps passing bench.py.
+"""Remove the phrase-memory table and the least useful experts from a mixture-of-experts model while it keeps passing bench.py.
 
   prune.py search --model Qwen/Qwen4-35B-A3B --run runs/a      start, or resume, a pruning search
   prune.py report --run runs/a                             show every cut tried and what it cost
@@ -56,6 +56,24 @@ class Engine:
                 tot += sum(torch.nn.functional.cross_entropy(l.float(), t, reduction="sum").item() for l, t in zip(logits.split(256), y.split(256))); n += len(a)
         return tot / n
 
+    def loss_and_reap(self, rows):
+        """Also return, per layer, each current expert's REAP score (arXiv 2510.13999, eq. 9): the mean of routing weight times
+        output norm over the tokens that chose it. Unlike total use, this spares experts that are rare but matter when called."""
+        tot = [torch.zeros(len(k), dtype=torch.float64) for k in self.now]; cnt = [t.clone() for t in tot]
+        def hook(i):
+            def f(experts, args):
+                x, ix, w = args
+                for e in ix.unique().tolist():
+                    t, s = torch.where(ix == e)
+                    gate, up = torch.nn.functional.linear(x[t], experts.gate_up_proj[e]).chunk(2, -1)
+                    y = torch.nn.functional.linear(experts.act_fn(gate) * up, experts.down_proj[e])
+                    tot[i][e] += (y.float().norm(dim=-1) * w[t, s].float()).double().sum().item(); cnt[i][e] += len(t)
+            return f
+        hs = [b.experts.register_forward_pre_hook(hook(i)) for i, b in enumerate(self.blocks)]
+        try: return self._loss(rows), [t / c.clamp(min=1) for t, c in zip(tot, cnt)]       # never chosen: 0, so first to go
+        finally:
+            for h in hs: h.remove()
+
     def loss_and_usage(self, rows):
         """Also return, per layer, how much routing weight each current expert receives."""
         use = [torch.zeros(len(k), dtype=torch.float64) for k in self.now]
@@ -108,22 +126,24 @@ def quiz(engine, a):
     texts = engine.generate([t["prompt"] for t in trivia.ITEMS], a.batch, a.max_new if a.thinking else 64, a.thinking)
     return trivia.summary({t["id"]: x for t, x in zip(trivia.ITEMS, texts)})
 
-def calibration(engine, path, limit=1024):
-    """Turn a folder (or file) of source code into loss rows, at most 64 pieces spread over the files."""
+PROSE = {".md", ".markdown", ".rst", ".txt", ".html", ".htm", ".log", ".csv"}      # general text in the mix ruined code skills in REAP and REAM
+
+def calibration(engine, path, pieces, limit=1024):
+    """Turn a folder (or file) of source code into loss rows: one piece per file, at most `pieces`, spread over the files."""
     root = pathlib.Path(path); rows = []
-    for f in [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts):
+    for f in [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file() and ".git" not in p.parts and p.suffix.lower() not in PROSE):
         try: ids = engine.tok(f.read_text()[:limit * 8], add_special_tokens=False)["input_ids"][:limit]
         except (UnicodeDecodeError, OSError): continue
         if len(ids) >= 32: rows.append((ids[:1], ids[1:]))
-    assert rows, f"no usable text files in {path}"
-    return rows[::max(1, -(-len(rows) // 64))]
+    assert rows, f"no usable source files in {path}"
+    return rows[::max(1, -(-len(rows) // pieces))]
 
 def search(engine, a, score=score, quiz=quiz):
     run = pathlib.Path(a.run); run.mkdir(parents=True, exist_ok=True); path = run / "state.json"
     def save(st):
         tmp = path.with_suffix(".tmp"); tmp.write_text(json.dumps(st)); tmp.replace(path)
     settings = {k: getattr(a, k) for k in ("thinking", "max_new", "batch", "step", "min_experts",
-                                           "max_loss_rise", "allow_lost", "milestone", "calib")}
+                                           "max_loss_rise", "allow_lost", "milestone", "calib", "calib_pieces", "rank")}
     settings.update(coding=bench.suite_id(bench.TASKS), trivia=bench.suite_id(trivia.ITEMS))
     if path.exists():
         st = json.loads(path.read_text())
@@ -143,7 +163,7 @@ def search(engine, a, score=score, quiz=quiz):
         print(f"original: search {len(st['base'])}/{len(ok)} ({len(unsteady)} more passed only once), holdout {sum(hold.values())}/{len(hold)}; {trivia.line(facts)}", flush=True)
     by = {t["id"]: t for t in bench.TASKS}
     rows = [(engine.chat_ids(bench.prompt_for(by[k]), a.thinking), engine.tok(x, add_special_tokens=False)["input_ids"][:a.max_new]) for k, x in st["answers"].items()]
-    rows = [r for r in rows if r[1]] + (calibration(engine, a.calib) if a.calib else [])
+    rows = [r for r in rows if r[1]] + (calibration(engine, a.calib, a.calib_pieces) if a.calib else [])
     fragile = collections.Counter(k for e in st["log"] if "accepted" in e for k in e.get("lost") or [])
     if not rows:
         raise ValueError("no answer tokens available for calibration")
@@ -189,7 +209,7 @@ def search(engine, a, score=score, quiz=quiz):
     while not st["done"]:
         n = len(st["keep"][0]); step = min(st["step"], n - max(a.min_experts, engine.top_k))
         if step < 1: st["done"] = True; save(st); break
-        loss0, use = engine.loss_and_usage(rows)            # re-ranked each time: routing shifts after a cut
+        loss0, use = (engine.loss_and_reap if a.rank == "reap" else engine.loss_and_usage)(rows)            # re-ranked each time: routing shifts after a cut
         keep = [sorted(k[i] for i in u.argsort(descending=True, stable=True)[:n - step].tolist()) for k, u in zip(st["keep"], use)]
         if trial(keep, st["ple"], loss0, f"{n} -> {n - step} experts per layer"):
             accepted += 1
@@ -230,14 +250,16 @@ if __name__ == "__main__":
     r.add_argument("--min-experts", type=int, default=0); r.add_argument("--milestone", type=int, default=4, help="check holdout and trivia after this many accepted cuts")
     r.add_argument("--batch", type=int, default=8); r.add_argument("--max-new", type=int, default=3072); r.add_argument("--thinking", action="store_true")
     r.add_argument("--calib", help="folder of ordinary source code, used with the task answers to rank experts and measure loss (recommended)")
+    r.add_argument("--calib-pieces", type=int, default=64, help="files to use from --calib, 1024 tokens each; more is slower and steadier")
+    r.add_argument("--rank", choices=("reap", "usage"), default="reap", help="score experts by weight x output norm when chosen, or by total routing weight")
     q = s.add_parser("report"); q.add_argument("--run", required=True)
     e = s.add_parser("export"); e.add_argument("--run", required=True); e.add_argument("--out", required=True)
     a = p.parse_args()
     f = pathlib.Path(a.run) / "state.json"
     st = json.loads(f.read_text()) if f.exists() else None
     if a.cmd == "search":
-        if min(a.batch, a.max_new, a.milestone) < 1 or min(a.allow_lost, a.min_experts) < 0 or not 0 < a.step <= 1:
-            p.error("check batch, max-new, milestone, allow-lost, min-experts and step (0 < step <= 1)")
+        if min(a.batch, a.max_new, a.milestone, a.calib_pieces) < 1 or min(a.allow_lost, a.min_experts) < 0 or not 0 < a.step <= 1:
+            p.error("check batch, max-new, milestone, calib-pieces, allow-lost, min-experts and step (0 < step <= 1)")
         search(load(a.model, st is None or st["ple"]), a)
     elif st is None: p.error(f"no saved run in {a.run}")
     elif a.cmd == "report": report(st)

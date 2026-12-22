@@ -1,6 +1,6 @@
 # qwen4nofacts
 
-Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase table and less-used experts can be removed while preserving coding and reasoning. Measure whether closed-book recall declines and whether uncertainty increases. **Status: tools only. No real model has been scored or pruned yet.**
+Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase table and least useful experts can be removed while preserving coding and reasoning. Measure whether closed-book recall declines and whether uncertainty increases. **Status: tools only. No real model has been scored or pruned yet.**
 
 - `bench.py`, `tasks_*.py`: the 100 tasks and their runner
 - `trivia.py`: 100 general-knowledge questions, plus 20 reading controls
@@ -8,7 +8,7 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase tab
 - `prune.py`: the pruning search and exporter
 - `test_prune.py`: checks `prune.py` on a tiny random Qwen 4 model, on CPU
 
-[Experiment plan and alternate tests](EXPERIMENTS.md) · [Offline evaluation checks](test_evaluation.py)
+[Experiment plan and alternate tests](EXPERIMENTS.md) · [What was fixed and why](CHANGES.md) · [What JEPA papers offer](JEPA.md) · [Offline evaluation checks](test_evaluation.py)
 
 A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
@@ -89,9 +89,11 @@ The tiny CPU checks passed with PyTorch 2.9.1+cpu and Transformers 5.27.1. Full 
 1. The original model answers all 100 tasks, then the `search` tasks it passed again in another order. Only tasks passed both
    times can be lost, so chance failures are not blamed on a cut.
 2. The first cut tried is the PLE table, a hashed lookup table of short token phrases kept apart from the layers that compute.
-3. Then experts are ranked in each layer by the router weights actually assigned while replaying search prompts and successful
-   answers, and the least used go first: 12.5% per layer to begin with. The ranking is redone after every cut. `--calib` adds a
-   folder of ordinary source code, so experts are judged on more than these tasks. Use varied code in the languages you care about.
+3. Then experts are ranked in each layer while replaying search prompts and successful answers, and the lowest go first: 12.5% per
+   layer to begin with. The score is [REAP](https://arxiv.org/abs/2510.13999): routing weight times output size, averaged over the
+   tokens that chose the expert. `--rank usage` ranks by total routing weight instead. The ranking is redone after every cut. `--calib` adds a
+   folder of ordinary source code, so experts are judged on more than these tasks. Use varied code in the languages you care about (prose such as `.md` and `.txt` is skipped); raise
+   `--calib-pieces` (default 64 files) if you can afford the time.
 4. Each cut must pass a quick loss check and then the 69 `search` tasks. Tasks that broke before
    run first, and a cut is abandoned once it has lost too many. Failed cuts are undone exactly and the size is halved.
    The search stops when removing one more expert per layer fails.

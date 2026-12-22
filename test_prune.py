@@ -1,5 +1,5 @@
 """Checks prune.py on a tiny random Qwen 4 model, on CPU. Run: python3 test_prune.py"""
-import argparse, json, pathlib, tempfile
+import argparse, collections, json, pathlib, tempfile
 import torch
 from transformers import AutoModelForCausalLM, Qwen4MoeTextConfig
 import bench, prune, trivia
@@ -34,6 +34,13 @@ assert torch.allclose(cut, want, atol=1e-4) and not torch.allclose(cut, full, at
 e.apply(keep, False); bare = logits(e.model); assert not torch.allclose(bare, cut, atol=1e-2)
 e.apply(allk, True); assert torch.equal(logits(e.model), full)                      # undo is exact
 loss, use = e.loss_and_usage([([5, 6, 7], [8, 9, 10])]); assert all(abs(u.sum().item() - 6) < 1e-3 for u in use)
+# REAP scores must equal running each chosen expert on its own, one token at a time
+seen = []; h = e.blocks[1].experts.register_forward_pre_hook(lambda m, args: seen.append(args))
+_, reap = e.loss_and_reap([([5, 6, 7], [8, 9, 10])]); h.remove(); x, ix, w = seen[0]; alone = collections.defaultdict(list)
+with torch.inference_mode():
+  for t in range(len(x)):
+    for s in range(2): alone[ix[t, s].item()].append(e.blocks[1].experts(x[t:t + 1], ix[t:t + 1, s:s + 1], w[t:t + 1, s:s + 1]).norm().item())
+assert len(x) == 6 and all(abs(reap[1][i].item() - (sum(alone[i]) / len(alone[i]) if alone[i] else 0)) < 1e-4 for i in range(8))
 # With normalization disabled the selected probabilities need not sum to one.
 for block in e.blocks:
     block.gate.norm_topk_prob = False
@@ -51,6 +58,9 @@ for bad in ([0, 0], [-1, 2], [1, 8]):
 assert len(e.generate(["a", "bbb", "cc"], 2, 5, False)) == 3
 
 # an exported model reloads as a normal, smaller model with identical output
+with tempfile.TemporaryDirectory() as d:                     # calibration takes code and skips prose
+    for f in ("a.py", "b.c", "README.md", "notes.TXT"): (pathlib.Path(d) / f).write_text("x = 1\n" * 20)
+    assert len(prune.calibration(e, d, 64)) == 2 and len(prune.calibration(e, d, 1)) == 1
 with tempfile.TemporaryDirectory() as d:
     size = sum(p.numel() for p in e.model.parameters())
     prune.export(e, dict(keep=keep, ple=False), d)
@@ -66,7 +76,7 @@ def fake(engine, split, a, only=None, max_fail=None):
     return {t: not (bad and i < 5) for i, t in enumerate(ts)}, {t: "x = 1" for t in ts}
 fakequiz = lambda engine, a: trivia.summary({t["id"]: "I don't know" if len(engine.now[0]) < 8 else t["accept"][0] for t in trivia.ITEMS})
 with tempfile.TemporaryDirectory() as d:
-    a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False, calib="bench.py")
+    a = argparse.Namespace(run=d, model="tiny", step=0.4, allow_lost=2, max_loss_rise=99, min_experts=0, milestone=2, batch=4, max_new=8, thinking=False, calib="bench.py", calib_pieces=64, rank="reap")
     st = prune.search(e, a, fake, fakequiz)
     assert len(st["keep"][0]) == 4 and st["ple"] is False and st["done"] and len(e.now[0]) == 4
     assert [x["accepted"] for x in st["log"] if "accepted" in x][-1] is False
@@ -110,6 +120,7 @@ with tempfile.TemporaryDirectory() as d:
     else:
         raise AssertionError("resumed with changed generation settings")
     a.thinking = False
+    a.run, a.rank = d + "/usage", "usage"; st = prune.search(tiny(), a, fake, fakequiz); assert len(st["keep"][0]) == 4
     a.run, a.max_loss_rise = d + "/b", -99                                           # an impossible loss limit must reject every cut
     st = prune.search(tiny(), a, fake, fakequiz); assert len(st["keep"][0]) == 8 and st["ple"] is True
 
