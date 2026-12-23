@@ -50,6 +50,26 @@ that may be tolerable, since code can do the arithmetic. It was tested on a dens
 4. Keep it only if trivia falls clearly while coding, reasoning and reading stay within run-to-run variation.
 5. Do no repair training afterwards without rechecking trivia, because removed memories can come back.
 
+## A warning about the phrase table: [DarkMatter](https://github.com/supernovae/kybern-workshop/blob/main/campaigns/darkmatter-zero/ARCHITECTURE.md)
+
+A 43M-parameter model that turns a request into a small checked program. A project write-up from December 2026, not a reviewed paper.
+It has two lookup memories, and the authors switched them off without retraining:
+
+| Switched off | Programs that ran correctly |
+|---|---|
+| Nothing | 91% / 70% / 66% on three test sets |
+| The short-phrase table (closest to Qwen 4's phrase table) | 56% / 50% / 50% |
+| The second, larger memory as well | 56% / 51% / 50%, so it was doing nothing |
+
+What broke first was noticing that something was missing: such requests went from 16 of 16 right to 0 of 16 on the first set, and
+requests it should have turned down from 14 of 16 to 4 on the second. Following several steps held up better, 16 of 16 to 12.
+
+- **For us:** do not assume the phrase table holds only facts. When it is off, look at the missing-evidence controls in `reasoning.py`
+  first. If those fall while coding holds, the table was helping the model notice gaps. Keep it, or cut it before repair, never after.
+- **Limits:** a tiny model trained for that one job, with one seed for most of these numbers. It says what to check, not what Qwen 4 will do.
+- **Also worth copying:** a small checker was useful for rejecting bad answers and harmful when it chose between answers (91% fell to 38%).
+  If `repair.py` ever filters its training answers with a model, let it reject only. They also kept one test set sealed until the end.
+
 ## Also useful
 
 | Paper | Finding | For us |
