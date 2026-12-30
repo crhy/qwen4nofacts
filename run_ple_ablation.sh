@@ -163,15 +163,15 @@ score() {   # score <arm>
     logoff=$(stat -c %s "$englog" 2>/dev/null || echo 0)
     monitor "$arm"
     t0=$(date +%s)
-    in_box "$OUT/bench-search-$arm.log" $PY bench.py run --url "$URL" --model "ple-$arm" --split search \
+    in_box "$OUT/bench-search-$arm.log" python3 bench.py run --url "$URL" --model "ple-$arm" --split search \
         --out "$rel/bench-search-$arm.json" "${SPLIT_ARGS[@]}"
     say "$arm: bench search rc=$? $(grep -c '^PASS' "$OUT/bench-search-$arm.log" 2>/dev/null) passes"
-    in_box "$OUT/bench-holdout-$arm.log" $PY bench.py run --url "$URL" --model "ple-$arm" --split holdout \
+    in_box "$OUT/bench-holdout-$arm.log" python3 bench.py run --url "$URL" --model "ple-$arm" --split holdout \
         --out "$rel/bench-holdout-$arm.json" "${SPLIT_ARGS[@]}"
     say "$arm: bench holdout rc=$? $(grep -c '^PASS' "$OUT/bench-holdout-$arm.log" 2>/dev/null) passes"
-    in_box "$OUT/trivia-$arm.log" $PY trivia.py run --url "$URL" --model "ple-$arm" --out "$rel/trivia-$arm.json" "${TRIVIA_ARGS[@]}"
+    in_box "$OUT/trivia-$arm.log" python3 trivia.py run --url "$URL" --model "ple-$arm" --out "$rel/trivia-$arm.json" "${TRIVIA_ARGS[@]}"
     say "$arm: trivia rc=$? $(tail -1 "$OUT/trivia-$arm.log")"
-    in_box "$OUT/reasoning-$arm.log" $PY reasoning.py --url "$URL" --model "ple-$arm" --out "$rel/reasoning-$arm.json" "${REASON_ARGS[@]}"
+    in_box "$OUT/reasoning-$arm.log" python3 reasoning.py --url "$URL" --model "ple-$arm" --out "$rel/reasoning-$arm.json" "${REASON_ARGS[@]}"
     say "$arm: reasoning rc=$?"
     unmonitor
     t1=$(date +%s)
