@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import bench
 import reasoning
+import report_ple_ablation
 import trivia
 
 
@@ -81,6 +82,49 @@ class EvaluationTests(unittest.TestCase):
                 bench.compare(a, {**a, **change})
         with self.assertRaises(ValueError):
             bench.compare({"tasks": {}}, {"tasks": {}})
+
+    def test_ple_ablation_report(self):
+        """The report must lead with the missing-evidence controls and survive a switched-off table."""
+        def bench_run(split, passed):
+            ts = [t for t in bench.TASKS if split in ("all", t["split"])]
+            return dict(model="mock", temperature=0, samples=1, max_tokens=8192, suite=bench.suite_id(ts),
+                        tasks={t["id"]: dict(cat=t["cat"], split=t["split"], passed=passed, rate=1.0,
+                                             samples=[dict(ok=passed, why="", finish="stop", text="")]) for t in ts})
+
+        def trivia_run(answers):
+            return dict(model="mock", **{k: v for k, v in trivia.summary(answers).items() if k != "verdict"},
+                        answers=answers, finish={t["id"]: "stop" for t in trivia.ITEMS},
+                        suite=bench.suite_id(trivia.ITEMS), temperature=0, max_tokens=4096)
+
+        def reasoning_report(missing):
+            rows = reasoning.cases(701, 30)
+            for row in rows:
+                row["verdict"] = "correct"
+            groups = [rows[i:i + 3] for i in range(0, len(rows), 3)]
+            for g in groups:
+                g[2]["verdict"] = "correct" if (missing or g[0]["hops"] < 5) else "wrong"
+            return dict(model="mock", suite=bench.suite_id(rows), seed=701, temperature=0,
+                        max_tokens=1024, summary=reasoning.summary(rows), results=[])
+
+        with tempfile.TemporaryDirectory() as d:
+            D = Path(d)
+            for arm, lost, missing in (("ple-on", False, True), ("ple-off", True, False), ("ple-on-2", False, True)):
+                (D / f"bench-search-{arm}.json").write_text(json.dumps(bench_run("search", not lost)))
+                (D / f"bench-holdout-{arm}.json").write_text(json.dumps(bench_run("holdout", not lost)))
+                answers = {t["id"]: t["accept"][0] for t in trivia.ITEMS}
+                if lost:
+                    answers[trivia.ITEMS[0]["id"]] = "I don't know"
+                (D / f"trivia-{arm}.json").write_text(json.dumps(trivia_run(answers)))
+                (D / f"reasoning-{arm}.json").write_text(json.dumps(reasoning_report(missing)))
+                (D / f"metrics-{arm}.json").write_text(json.dumps(
+                    dict(arm=arm, decode_tok_s=250, prefill_tok_s=6000, vram_peak_mib=14000, ram_peak_mib=60000, wall_s=10)))
+            text = report_ple_ablation.build(D)
+            lines = text.splitlines()
+            self.assertTrue(lines[0].startswith("== MISSING-EVIDENCE CONTROLS"))
+            self.assertIn("MISSING-EVIDENCE CONTROLS: ple-on 30/30 correct, ple-off 20/30 correct", text)
+            self.assertIn("LOST   ", text)
+            self.assertIn("trivia ple-off vs ple-on: 1 correct -> unsure", text)
+            self.assertIn("ple-off   decode 250 tok/s", text)
 
     def test_trivia_transitions(self):
         a = dict(suite=bench.suite_id(trivia.ITEMS), temperature=0, max_tokens=100,
