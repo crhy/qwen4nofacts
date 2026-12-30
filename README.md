@@ -152,6 +152,24 @@ Real 3-bit files usually come out larger, because some layers are kept at higher
 
 A few "super experts" with extreme outputs are found before the first cut and never removed. Losing three of them broke Qwen3-30B.
 
+## Expert usage ranking from the engine's routing
+
+The Strata engine can write the experts each token actually routes to (`strata generate --dump-routing PATH`:
+one record per layer per position, expert ids and routing weights). `collect_routing.sh` runs that over the 69
+`search` tasks and a `--calib` code folder - never holdout, trivia or reasoning - with the fleet paused and the
+server stopped, because the engine wants the whole GPU:
+
+    collect_routing.sh --out runs/nf03 --calib /path/to/code        # add --dry-run to only plan it
+    python3 route_rank.py rank --meta runs/nf03/meta.jsonl --out runs/nf03/rank.json
+
+`route_rank.py` ranks by USAGE: per layer, each expert's total routing weight and count, split prompt vs answer
+and per task category, plus the experts only one category uses and how much two halves of the prompts agree on
+each layer's bottom 25%. This is not REAP: the trace carries no output sizes (the doorbell publishes only ids
+and weights, and no dump flag records per-expert outputs), so the weight-times-output-norm side would need an
+engine change. A one-shot run records true routing weights; the `--serve` path records unit weights, so the
+collection runs one-shot. `route_rank.py tokenize` is a small pure-Python BPE over the pack's tokenizer, used
+to turn the task prompts into the token ids the engine takes.
+
 ## Repair
 
     python3 repair.py collect --url http://localhost:8080/v1 --model original --prompts prompts.jsonl --out answers.jsonl

@@ -47,6 +47,16 @@ Nothing here has been tried on the real Qwen 4 yet. "Checked" means on a tiny ra
 | `prune.py report` | Shows size, tasks lost and trivia for every cut. |
 | Checks run on every push | Breakage shows up at once. |
 
+## Ranking from the engine's routing
+
+| Change | Why |
+|---|---|
+| `route_rank.py` + `collect_routing.sh` rank experts from the engine's own `--dump-routing` trace | The trace is what the model really routes on this machine, not a replay through Transformers. It gives usage ranking (total routing weight and count) per layer, split prompt vs answer and per task category. |
+| Usage, not REAP, from this trace | The trace carries no output sizes: the doorbell publishes only ids and weights, and no dump flag records per-expert outputs. The output side would need an engine change. |
+| Collection runs one-shot `generate`, not `--serve` | The serve path fuses router weights into the kernel and records unit weights; a one-shot run records the true weights a weighted ranking wants. |
+| Only the 69 search tasks and `--calib` code are collected | Holdout, trivia and reasoning prompts stay out of the ranking, as everywhere else. |
+| `route_rank.py tokenize` is pure Python | The machine has no transformers; the pack's vocab and merges are enough to feed the engine its token ids. |
+
 ## Still open
 
 - 4 GB needs about 48 of 256 experts per layer at 3 bits. The deepest coding result we found keeps 64, on Qwen3.6, with a real loss.
