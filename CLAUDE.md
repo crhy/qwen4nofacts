@@ -1,12 +1,13 @@
 # Working on this repo
 
-**Goal:** shrink Qwen4-35B-A3B into a coding and reasoning model that fits 4 GB of VRAM and remembers as few facts as possible. Prune
+**Goal:** shrink Swift Heretic — rhY's starting model, an uncensored fine-tune of Qwen4-35B-A3B — into a coding and reasoning model that fits 4 GB of VRAM and remembers as few facts as possible. Prune
 experts, check against 100 programming tasks, then repair.
 
-**Status:** tools only. Everything has been tested on a tiny random model or a fake server. The real model has never been loaded, scored or pruned.
+**Status:** tools only. Everything has been tested on a tiny random model or a fake server. The real model has never been loaded, scored or pruned. On rhY's machine only the quantized GGUF (15 GB, IQ3_XXS) and the separate phrase-table file exist; full-precision weights are not on disk.
 
-**Next step:** follow [LOCAL.md](LOCAL.md) on the owner's machine, then rent one H200. Start by finding out the machine's OS, RAM and GPU, and
-whether the installed Ollama or llama.cpp supports Qwen 4.
+**Two tracks:** local and free — score the quantized GGUF and its `--no-ple` variant on this PC (LOCAL.md); paid — `prune.py` on the published full-precision safetensors (`ukisai/Swift-Qwen4-35B-A3B`, apache-2.0, not gated), then repair, on one rented H200.
+
+**Next step:** follow [LOCAL.md](LOCAL.md) on the owner's machine, then rent one H200. Start by checking that the Strata engine serves the quantized GGUF and that `--no-ple` works.
 
 ## Read when needed
 

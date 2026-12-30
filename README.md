@@ -1,6 +1,6 @@
 # qwen4nofacts
 
-Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase table and least useful experts can be removed while preserving coding and reasoning. Measure whether closed-book recall declines and whether uncertainty increases. **Status: tools only. No real model has been scored or pruned yet.**
+Shrink **Swift Heretic** — the starting model, an uncensored fine-tune of Qwen 4 35B A3B (a mixture-of-experts model) — by testing whether its phrase table and least useful experts can be removed while preserving coding and reasoning. Measure whether closed-book recall declines and whether uncertainty increases. **Status: tools only. No real model has been scored or pruned yet.**
 
 - `bench.py`, `tasks_*.py`: the 100 tasks and their runner
 - `trivia.py`: 100 general-knowledge questions, plus 20 reading controls
@@ -13,9 +13,36 @@ Shrink Qwen 4 35B (a mixture-of-experts model) by testing whether its phrase tab
 
 A lower trivia score alone cannot establish that knowledge was removed. The model could be refusing, guessing, failing to format answers or losing general ability. Report coding retention, fresh reasoning, reading, incorrect answers and abstention together.
 
-## Starting with Qwen4-35B-A3B
+## Starting with Swift Heretic
 
-This is the default model. Sizes are calculated, not measured:
+The starting model is **Swift Heretic**: `ukisai/Swift-Qwen4-35B-A3B`, UkisAI's fine-tune that thinks about half as much, made uncensored ("Heretic"). It won rhY's own coding comparison on speed with similar quality (issue #1), so it replaces plain Qwen4-35B-A3B as the base for this project. Everything else about it matches plain Qwen4-35B-A3B: 40 layers, 256 experts per layer, 8 used per token, and the separate phrase table (PLE) on layer 2. Differences from plain Qwen4-35B-A3B: the fine-tune (shorter thinking, different answers) and the uncensoring edit.
+
+What is on disk on rhY's machine (bigboy, measured 2026-12-22):
+
+- Quantized, not full precision: `/media/rhy/data/Models/Swift-Qwen4-Heretic/swift-heretic-trunk40.gguf` (15 GB, GSQ-RCO IQ3_XXS), plus the original two GGUF shards beside it.
+- The phrase table is the separate file `/media/rhy/data/Models/Qwen4-35B-A3B/Qwen4-35B-A3B-engram-Q8_0.gguf_file`.
+- No full-precision weights here. `prune.py` needs them and about 111 GB of GPU memory. The machine is an RTX 4070 Ti SUPER 16 GB with 85 GB RAM.
+- The engine is `/media/rhy/data/strata-qwen4/wt-main` (a Strata fork); `terminal/engine/strata --help` lists `--no-ple` (answer without the phrase table), `--dump-routing` and `--expert-profile`. Config: `terminal/strata-swift-heretic.json`.
+
+Full-precision weights are published (checked 2026-12-30, read-only): `ukisai/Swift-Qwen4-35B-A3B` (safetensors, 105.9 GiB, apache-2.0, not gated) and `OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic` (safetensors, 105.8 GiB, apache-2.0, not gated). That matches the calculated ~111 GB below.
+
+### Two tracks
+
+**Local and free** — on this PC, on the quantized GGUF, served by llama.cpp or the Strata engine:
+
+- Score Swift Heretic as served: `bench.py run`, `trivia.py run`, `reasoning.py` against it.
+- Cut the phrase table: serve the same file with `--no-ple` and score again. The difference is the PLE cut, measurable for free.
+- Rank and cut whole experts: `--dump-routing` / `--expert-profile` give the routing evidence `prune.py` computes in memory; the GGUF can then be cut with llama.cpp tools or rebuilt from the safetensors.
+- What it can show: task pass rates and recall at 15 GB, the cost of dropping the phrase table, expert routing. What it cannot show: the `prune.py` search (REAP ranking, exact cuts, loss checks) and `repair.py` training, which need full-precision weights in memory.
+
+**Paid** — one rented H200 (141 GB), full-precision weights:
+
+- `prune.py search --model ukisai/Swift-Qwen4-35B-A3B` (or the Heretic safetensors repo), then `repair.py`. The full pipeline: PLE cut, expert cuts down to 48 per layer, repair, export.
+- What it can show: the real 4 GB target model, judged on tasks solved. What it cannot show for free: nothing about the local track replaces it.
+
+**Which local result would justify paying:** if the `--no-ple` comparison holds coding within noise (the phrase table is not carrying the coding skill) and the quantized model passes a reasonable share of the 69 search tasks, the paid run is worth it. If `--no-ple` collapses coding, the phrase table matters more than the DarkMatter write-up suggested and the cut plan changes before spending anything.
+
+Sizes below are calculated, not measured:
 
 | | At 16-bit |
 |---|---|
@@ -25,6 +52,8 @@ This is the default model. Sizes are calculated, not measured:
 | System RAM, for the untouched copy of the experts | about 65 GB |
 
 GPU memory can be spread over several cards, for example two of 80 GB. The search needs less once the phrase table is gone.
+
+Every script takes the model as an argument: `prune.py search --model <hf-id-or-path>` (default `ukisai/Swift-Qwen4-35B-A3B`; a local checkpoint path works), and `bench.py` / `trivia.py` / `reasoning.py` / `repair.py collect --model <name the server serves>`. Nothing assumes a specific Qwen checkpoint.
 
 1. `pip install torch transformers accelerate`, then run the checks: `python3 test_prune.py` and `python3 test_repair.py`
 2. Collect a folder of varied source code, not from this repo, for `--calib`.

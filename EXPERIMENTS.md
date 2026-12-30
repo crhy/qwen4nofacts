@@ -1,6 +1,6 @@
 # Can we shrink Qwen while keeping reasoning and reducing factual recall?
 
-This is an experiment plan. No full checkpoint result is claimed. The existing search optimizes for retaining coding ability while cutting weights. It never optimizes trivia, so a smaller model with unchanged recall is a possible outcome.
+This is an experiment plan. No full checkpoint result is claimed. The starting model is Swift Heretic (`ukisai/Swift-Qwen4-35B-A3B`, uncensored); the local track scores its quantized GGUF and its `--no-ple` variant for free on rhY's PC, and the paid track runs the full `prune.py` search and repair on the published full-precision weights. The local `--no-ple` result decides whether the paid run is justified. The existing search optimizes for retaining coding ability while cutting weights. It never optimizes trivia, so a smaller model with unchanged recall is a possible outcome.
 
 ## Separate the hypotheses
 
