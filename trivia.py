@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """How many closed-book questions does a model answer correctly? 100 closed-book questions and 20 reading controls.
 
   trivia.py selfcheck

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Checks repair.py on a tiny random Qwen 4 model, on CPU. Run: python3 test_repair.py"""
 import argparse, json, pathlib, tempfile
 from unittest.mock import patch

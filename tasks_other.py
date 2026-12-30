@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Trace, SQL, Bash, JavaScript and C tasks.
 trace: the expected answer is computed by running the shown code.
 sql:   tests = list of (setup SQL, expected rows). bash: tests = list of (files, args, stdin, expected stdout).

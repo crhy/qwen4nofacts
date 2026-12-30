@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Offline evaluation checks. No model server, checkpoint or GPU required."""
 import copy
 import json

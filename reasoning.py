@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Seeded, evaluation-only tests of inference, sensitivity to evidence and abstention."""
 import argparse
 import concurrent.futures as cf

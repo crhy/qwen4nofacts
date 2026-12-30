@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Python tasks. T(category, name, prompt, reference, tests, given=code shown to the model)."""
 TASKS = []
 def T(cat, name, prompt, ref, tests, given=None):

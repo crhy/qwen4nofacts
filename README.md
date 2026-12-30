@@ -164,3 +164,7 @@ with a benchmark or trivia question are dropped.
 The remaining experts stay frozen. Judge the result with the holdout tasks, a fresh `reasoning.py` seed and trivia, never by its training
 loss. To cut further, run `prune.py search --model repaired-model` with a new `--run` folder. It then protects what the *repaired* model
 can do, so keep comparing with the original too.
+
+## License
+
+rhY License 1.0 ([LICENSE](LICENSE)), with GPL 3 or later as the fallback. Parts that come from other projects keep their own licenses.

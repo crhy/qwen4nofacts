@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """100-task coding benchmark for pruning experiments. Standard library only.
 
   bench.py list                               show the tasks

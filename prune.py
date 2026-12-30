@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-rhY-1.0 OR GPL-3.0-or-later
 """Remove the phrase-memory table and the least useful experts from a mixture-of-experts model while it keeps passing bench.py.
 
   prune.py search --run runs/a      start, or resume, a pruning search
